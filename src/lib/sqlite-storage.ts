@@ -140,7 +140,7 @@ class SqliteStorageService {
             values: [
               e.id,
               typeof e.amount === 'number' ? e.amount : null,
-              typeof e.merchant === 'string' ? e.merchant : null,
+              typeof (e.vendor ?? e.merchant) === 'string' ? (e.vendor ?? e.merchant) as string : null,
               typeof e.category === 'string' ? e.category : null,
               typeof e.status === 'string' ? e.status : null,
               typeof e.date === 'string' ? e.date : null,

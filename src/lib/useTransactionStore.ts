@@ -1,5 +1,6 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
+import type { TransactionSource } from '@/types/expense';
 
 export interface Transaction {
   id: string;
@@ -10,6 +11,7 @@ export interface Transaction {
   timestamp: number;
   rawText: string;
   reference?: string;
+  source: TransactionSource;
   category?: string;
   notes?: string;
   status: 'pending' | 'completed' | 'ignored';
@@ -17,7 +19,9 @@ export interface Transaction {
 
 interface TransactionState {
   transactions: Transaction[];
-  addTransaction: (transaction: Omit<Transaction, 'id' | 'status'>) => void;
+  addTransaction: (
+    transaction: Omit<Transaction, 'id' | 'status' | 'source'> & { source?: TransactionSource }
+  ) => void;
   updateTransaction: (id: string, updates: Partial<Transaction>) => void;
   removeTransaction: (id: string) => void;
   clearTransactions: () => void;
@@ -56,6 +60,7 @@ export const useTransactionStore = create<TransactionState>()(
 
         const newTx: Transaction = {
           ...tx,
+          source: tx.source ?? 'manual',
           id: Math.random().toString(36).substring(2, 11),
           status: 'pending'
         };
@@ -76,6 +81,17 @@ export const useTransactionStore = create<TransactionState>()(
     }),
     {
       name: 'buxman-transactions',
+      merge: (persistedState, currentState) => {
+        const persisted = persistedState as Partial<TransactionState>;
+        return {
+          ...currentState,
+          ...persisted,
+          transactions: (persisted.transactions ?? []).map((transaction) => ({
+            ...transaction,
+            source: transaction.source ?? 'manual',
+          })),
+        };
+      },
     }
   )
 );

@@ -125,6 +125,7 @@ class FinancialNotificationPlugin : Plugin() {
                 put("amount", info.amount)
                 put("merchant", info.merchant)
                 put("source", info.sourceApp)
+                put("captureSource", info.extractionSource)
                 put("appName", info.sourceApp)
                 put("confidence", info.confidenceScore)
                 put("type", info.type)

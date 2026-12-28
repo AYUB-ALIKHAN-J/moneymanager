@@ -19,10 +19,15 @@ import androidx.core.splashscreen.SplashScreen.Companion.installSplashScreen
 import androidx.core.view.ViewCompat
 import androidx.core.view.WindowInsetsCompat
 import com.getcapacitor.BridgeActivity
+import org.json.JSONArray
+import org.json.JSONObject
 import java.io.BufferedReader
 import java.io.InputStreamReader
+import java.util.UUID
 
 class MainActivity : BridgeActivity() {
+    private val sharePrefs by lazy { getSharedPreferences("PendingShareIntents", Context.MODE_PRIVATE) }
+    private val pendingSharesKey = "pending_share_intents"
     private var keepSplashOnScreen: Boolean = true
     private var pendingTransaction: String? = null
     private var transactionReceiver: BroadcastReceiver? = null
@@ -211,6 +216,36 @@ class MainActivity : BridgeActivity() {
         }
 
         @JavascriptInterface
+        fun getPendingShareIntents(): String {
+            synchronized(sharePrefs) {
+                val pending = sharePrefs.getString(pendingSharesKey, "[]") ?: "[]"
+                sharePrefs.edit().remove(pendingSharesKey).apply()
+                return pending
+            }
+        }
+
+        @JavascriptInterface
+        fun acknowledgePendingShareIntent(shareId: String) {
+            synchronized(sharePrefs) {
+                val current = try {
+                    JSONArray(sharePrefs.getString(pendingSharesKey, "[]") ?: "[]")
+                } catch (_: Exception) {
+                    JSONArray()
+                }
+                val remaining = JSONArray()
+                for (index in 0 until current.length()) {
+                    val item = current.optJSONObject(index)
+                    if (item?.optString("shareId") != shareId && item != null) remaining.put(item)
+                }
+                if (remaining.length() == 0) {
+                    sharePrefs.edit().remove(pendingSharesKey).apply()
+                } else {
+                    sharePrefs.edit().putString(pendingSharesKey, remaining.toString()).apply()
+                }
+            }
+        }
+
+        @JavascriptInterface
         fun launchUpiPayment(upiUrl: String, targetPackage: String?): Boolean {
             return try {
                 runOnUiThread {
@@ -375,16 +410,28 @@ class MainActivity : BridgeActivity() {
     }
 
     private fun dispatchShareIntent(shareType: String, payload: String) {
+        val shareId = UUID.randomUUID().toString()
+        val field = if (shareType == "image") "dataUrl" else "text"
+        val detail = JSONObject()
+            .put("shareId", shareId)
+            .put("type", shareType)
+            .put(field, payload)
+        synchronized(sharePrefs) {
+            val pending = try {
+                JSONArray(sharePrefs.getString(pendingSharesKey, "[]") ?: "[]")
+            } catch (_: Exception) {
+                JSONArray()
+            }
+            pending.put(detail)
+            sharePrefs.edit().putString(pendingSharesKey, pending.toString()).apply()
+        }
+
         val webView = bridge?.webView ?: return
         webView.post {
-            val encoded = Base64.encodeToString(payload.toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
-            val field = if (shareType == "image") "dataUrl" else "text"
+            val encoded = Base64.encodeToString(detail.toString().toByteArray(Charsets.UTF_8), Base64.NO_WRAP)
             val js = """
                 window.dispatchEvent(new CustomEvent('app-share-intent', {
-                  detail: {
-                    type: '$shareType',
-                    $field: decodeURIComponent(escape(atob('$encoded')))
-                  }
+                  detail: JSON.parse(decodeURIComponent(escape(atob('$encoded'))))
                 }));
             """.trimIndent()
             webView.evaluateJavascript(js, null)

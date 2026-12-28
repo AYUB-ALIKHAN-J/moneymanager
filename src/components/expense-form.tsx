@@ -406,6 +406,7 @@ export function ExpenseForm({
         status: data.isReimbursement ? (data.status as ExpenseStatus) : 'approved',
         currency,
         type: data.type,
+        source: initialData?.source ?? 'manual',
         receiptImage: receiptPreview || initialData?.receiptImage,
         isReimbursement: data.isReimbursement,
         tags,

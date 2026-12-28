@@ -166,6 +166,7 @@ export const smsInboxScanner = {
           description: item.rawText || 'Auto-synced from SMS inbox',
           status: 'approved',
           isReimbursement: false,
+          source: 'sms',
           type: (item.type as any) || 'debit',
           createdAt: new Date(item.timestamp || Date.now()).toISOString(),
           updatedAt: new Date().toISOString(),
@@ -184,6 +185,7 @@ export const smsInboxScanner = {
           timestamp: item.timestamp || Date.now(),
           rawText: item.rawText,
           reference: item.transactionId,
+          source: 'sms',
         });
         loggedCount++;
         totalAmount += item.amount;

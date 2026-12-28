@@ -19,6 +19,7 @@ import {
 } from '@/lib/pdf-statement-parser';
 import { categoryService, iconMap } from '@/lib/category-service';
 import { storageService } from '@/lib/storage';
+import { useTransactionStore } from '@/lib/useTransactionStore';
 import { settingsService } from '@/lib/settings';
 import { formatCurrency, formatCompactCurrency, cn } from '@/lib/utils';
 import { haptics } from '@/lib/haptics';
@@ -54,7 +55,7 @@ interface PdfStatementImportSheetProps {
   onImported?: (summary: { debitCount: number; creditCount: number }) => void;
 }
 
-type FilterMode = 'all' | 'debit' | 'credit' | 'duplicates';
+type FilterMode = 'all' | 'debit' | 'credit' | 'duplicates' | 'missing';
 
 export function PdfStatementImportSheet({
   open,
@@ -110,7 +111,11 @@ export function PdfStatementImportSheet({
     setRows([]);
 
     try {
-      const result = await parseStatementPdfFile(file, existingExpenses);
+      const result = await parseStatementPdfFile(
+        file,
+        existingExpenses,
+        useTransactionStore.getState().transactions.filter((transaction) => transaction.status === 'pending')
+      );
       setParseResult(result);
       setRows(result.transactions);
       setIsParsing(false);
@@ -192,6 +197,10 @@ export function PdfStatementImportSheet({
     () => rows.filter((r) => r.isDuplicate).length,
     [rows]
   );
+  const missingDebitCount = useMemo(
+    () => rows.filter((row) => row.type === 'debit' && !row.isDuplicate).length,
+    [rows]
+  );
 
   const debitTotal = useMemo(
     () => selectedDebits.reduce((s, r) => s + r.amount, 0),
@@ -210,6 +219,8 @@ export function PdfStatementImportSheet({
         return rows.filter((r) => r.type === 'credit');
       case 'duplicates':
         return rows.filter((r) => r.isDuplicate);
+      case 'missing':
+        return rows.filter((r) => r.type === 'debit' && !r.isDuplicate);
       default:
         return rows;
     }
@@ -244,6 +255,7 @@ export function PdfStatementImportSheet({
       status: row.isReimbursement ? 'pending' : 'approved',
       isReimbursement: row.type === 'debit' && row.isReimbursement,
       type: row.type,
+      source: 'pdf_import',
       currency,
       createdAt: nowIso,
       updatedAt: nowIso,
@@ -460,6 +472,9 @@ export function PdfStatementImportSheet({
                   ...(duplicateCount > 0
                     ? [{ value: 'duplicates', label: `Duplicates (${duplicateCount})` }]
                     : []),
+                  ...(missingDebitCount > 0
+                    ? [{ value: 'missing', label: `Missing / unlogged (${missingDebitCount})` }]
+                    : []),
                 ]}
               />
               <button
@@ -470,6 +485,13 @@ export function PdfStatementImportSheet({
                 {allFilteredSelected ? 'None' : 'All'}
               </button>
             </div>
+
+            {missingDebitCount > 0 && (
+              <div className="rounded-tile border border-warning/25 bg-warning/10 px-3 py-2.5 type-micro text-foreground">
+                <strong>{missingDebitCount} debit{missingDebitCount === 1 ? '' : 's'} not found in your ledger or pending queue.</strong>{' '}
+                Review these missing/unlogged candidates before importing.
+              </div>
+            )}
 
             {/* Transaction Rows */}
             <div className="space-y-2">
@@ -532,6 +554,11 @@ export function PdfStatementImportSheet({
                         {row.isDuplicate && (
                           <span className="px-1.5 py-0.5 rounded-full bg-warning/15 text-warning type-micro font-semibold shrink-0">
                             Duplicate
+                          </span>
+                        )}
+                        {row.type === 'debit' && !row.isDuplicate && (
+                          <span className="px-1.5 py-0.5 rounded-full bg-primary-container text-primary-on-container type-micro font-semibold shrink-0">
+                            Missing / unlogged
                           </span>
                         )}
                         {row.isReimbursement && row.type === 'debit' && (

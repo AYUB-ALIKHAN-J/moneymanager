@@ -1,4 +1,4 @@
-import { useState, useEffect, useCallback, lazy, Suspense } from 'react';
+import { useState, useEffect, useCallback, useRef, lazy, Suspense } from 'react';
 import { motion, AnimatePresence, useReducedMotion } from 'framer-motion';
 import { App as CapApp } from '@capacitor/app';
 import { Capacitor } from '@capacitor/core';
@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast';
 import { triggerBuxMilestone } from '@/lib/bux-milestone';
 
 import { Expense, ExpenseStatus } from '@/types/expense';
+import { useTransactionStore } from '@/lib/useTransactionStore';
 import { storageService } from '@/lib/storage';
 import { settingsService } from '@/lib/settings';
 import { haptics } from '@/lib/haptics';
@@ -122,6 +123,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
   const [isAskBuxOpen, setIsAskBuxOpen] = useState(false);
   const [askBuxContext, setAskBuxContext] = useState<AskBuxContextualLaunch | null>(null);
   const [askBuxSelectedExpense, setAskBuxSelectedExpense] = useState<Expense | null>(null);
+  const handledShareIds = useRef(new Set<string>());
 
   const { theme, toggle: toggleTheme } = useTheme();
 
@@ -195,15 +197,55 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       setIsAskBuxOpen(true);
       haptics.selection();
     };
+    const warnIfShareDuplicate = (amount: number, sharedText = '') => {
+      if (amount <= 0) return;
+      const parsedReference = sharedText.match(/\b(?:utr|upi\s*ref(?:erence)?|ref(?:erence)?(?:\s*(?:no|#))?|transaction\s*(?:id|ref))\s*[:.#-]?\s*([A-Z0-9-]{6,})/i)?.[1]?.toLowerCase();
+      const now = Date.now();
+      const duplicateInExpenses = storageService.getExpenses().some((expense) => {
+        const referenceMatch = parsedReference && `${expense.description} ${expense.vendor}`.toLowerCase().includes(parsedReference);
+        const createdAt = expense.createdAt ? new Date(expense.createdAt).getTime() : NaN;
+        return Boolean(referenceMatch) || (
+          Math.abs(expense.amount - amount) <= 1 &&
+          Number.isFinite(createdAt) && Math.abs(createdAt - now) <= 5 * 60_000
+        );
+      });
+      const duplicateInQueue = useTransactionStore.getState().transactions.some((transaction) => {
+        const referenceMatch = parsedReference && (
+          transaction.reference?.toLowerCase() === parsedReference ||
+          transaction.rawText.toLowerCase().includes(parsedReference)
+        );
+        return Boolean(referenceMatch) || (
+          Math.abs(transaction.amount - amount) <= 1 &&
+          Math.abs(transaction.timestamp - now) <= 5 * 60_000
+        );
+      });
+      if (duplicateInExpenses || duplicateInQueue) {
+        toast.warning('Possible duplicate transaction', {
+          description: 'A matching amount and time or payment reference is already recorded or queued.',
+        });
+      }
+    };
     const handleShareIntent = async (e: Event) => {
-      const detail = (e as CustomEvent).detail as { type?: 'text' | 'image'; text?: string; dataUrl?: string } | undefined;
+      const detail = (e as CustomEvent).detail as { shareId?: string; type?: 'text' | 'image'; text?: string; dataUrl?: string } | undefined;
       if (!detail) return;
+      if (detail.shareId && handledShareIds.current.has(detail.shareId)) return;
+      if (detail.shareId) {
+        handledShareIds.current.add(detail.shareId);
+        (window as Window & { NativeBridge?: { acknowledgePendingShareIntent?: (id: string) => void } })
+          .NativeBridge?.acknowledgePendingShareIntent?.(detail.shareId);
+      }
       haptics.medium();
       const today = new Date().toISOString().split('T')[0];
 
+      const sharedText = detail.type === 'text' ? detail.text || '' : '';
+      const parsedSms = sharedText ? smsParser.parse(sharedText) : null;
+      const parsedNlp = sharedText && !parsedSms ? nlpEngine.parse(sharedText) : null;
+      const parsedAmount = parsedSms?.amount || parsedNlp?.amount || 0;
+      warnIfShareDuplicate(parsedAmount, sharedText);
+
       if (detail.type === 'text' && detail.text) {
-        const sms = smsParser.parse(detail.text);
-        const nlp = sms ? null : nlpEngine.parse(detail.text);
+        const sms = parsedSms;
+        const nlp = parsedNlp;
         const amount = sms?.amount || nlp?.amount || 0;
         const vendor = sms?.vendor || nlp?.vendor || '';
         const date = sms?.date || nlp?.date || today;
@@ -218,6 +260,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
           status: 'pending',
           isReimbursement: false,
           currency: 'INR',
+          source: 'share_text',
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
@@ -226,6 +269,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
         const toastId = toast.loading('Scanning shared receipt...');
         try {
           const ocr = await ocrService.scanReceipt(detail.dataUrl);
+          warnIfShareDuplicate(ocr.amount || 0);
           const storedRef = await mediaStorage.saveImage('receipt_' + Date.now(), detail.dataUrl);
           toast.dismiss(toastId);
           setSharedDraftExpense({
@@ -239,6 +283,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
             status: 'pending',
             isReimbursement: false,
             currency: 'INR',
+            source: 'share_image',
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           });
@@ -257,6 +302,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
             status: 'pending',
             isReimbursement: false,
             currency: 'INR',
+            source: 'share_image',
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           });
@@ -281,6 +327,22 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
     window.addEventListener('open-ask-bux', handleOpenAskBux);
     window.addEventListener('app-share-intent', handleShareIntent);
     window.addEventListener('upi-settlement-match', handleSettlementMatch);
+
+    // Recover ACTION_SEND payloads saved before React mounted on a cold start.
+    const nativeBridge = (window as Window & {
+      NativeBridge?: { getPendingShareIntents?: () => string | null };
+    }).NativeBridge;
+    try {
+      const pendingShares = nativeBridge?.getPendingShareIntents?.();
+      if (pendingShares) {
+        const queued = JSON.parse(pendingShares) as Array<Record<string, unknown>>;
+        queued.forEach((detail) => {
+          window.dispatchEvent(new CustomEvent('app-share-intent', { detail }));
+        });
+      }
+    } catch (error) {
+      console.error('Could not restore shared content', error);
+    }
 
     return () => {
       window.removeEventListener('settings-updated', handleSettingsUpdate);

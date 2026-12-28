@@ -1,4 +1,5 @@
 import type { Expense, ExpenseCategory } from '../types/expense';
+import type { Transaction } from './useTransactionStore';
 import { merchantRulesService } from './merchant-rules';
 import { localIntelligence } from './intelligence';
 import { cleanAndNormalizeVendor } from './vendor-utils';
@@ -1212,8 +1213,31 @@ export function parsePopUpiOcrText(
  */
 export async function parseStatementPdfFile(
   file: File,
-  existingExpenses: Expense[] = []
+  existingExpenses: Expense[] = [],
+  pendingTransactions: Transaction[] = []
 ): Promise<PdfStatementParseResult> {
+  const pendingExpenseCandidates: Expense[] = pendingTransactions
+    .filter((transaction) => transaction.status === 'pending')
+    .map((transaction) => {
+      const timestamp = Number.isFinite(transaction.timestamp) ? transaction.timestamp : Date.now();
+      const timestampIso = new Date(timestamp).toISOString();
+      return {
+        id: `PENDING_${transaction.id}`,
+        amount: transaction.amount,
+        vendor: transaction.merchant,
+        type: transaction.type,
+        date: timestampIso.slice(0, 10),
+        category: transaction.category || 'other',
+        currency: 'INR',
+        description: transaction.rawText,
+        status: 'pending',
+        isReimbursement: false,
+        createdAt: timestampIso,
+        updatedAt: timestampIso,
+      };
+    });
+  const duplicateCandidates = [...existingExpenses, ...pendingExpenseCandidates];
+
   const buffer = await file.arrayBuffer();
   const pdfjs = await import('pdfjs-dist');
   try {
@@ -1246,7 +1270,7 @@ export async function parseStatementPdfFile(
     pages.push(items);
   }
 
-  const result = parsePositionedPdfPages(pages, existingExpenses);
+  const result = parsePositionedPdfPages(pages, duplicateCandidates);
 
   // Fallback to offline canvas OCR when the PDF embeds custom fonts without ToUnicode CMaps (e.g. POP UPI)
   if (result.transactions.length === 0 && hasGarbledText(pages) && typeof document !== 'undefined') {
@@ -1271,13 +1295,13 @@ export async function parseStatementPdfFile(
       }
       if (ocrPages.length > 0) {
         const ocrJoined = ocrPages.join('\n');
-        const popRes = parsePopUpiOcrText(ocrJoined, existingExpenses, pdf.numPages);
+        const popRes = parsePopUpiOcrText(ocrJoined, duplicateCandidates, pdf.numPages);
         if (popRes.transactions.length > 0) return popRes;
 
-        const phonePeRes = parsePhonePeText(ocrJoined, existingExpenses, pdf.numPages);
+        const phonePeRes = parsePhonePeText(ocrJoined, duplicateCandidates, pdf.numPages);
         if (phonePeRes.transactions.length > 0) return phonePeRes;
 
-        const genRes = parseGenericUpiText(ocrJoined, existingExpenses, pdf.numPages, 'UPI Statement');
+        const genRes = parseGenericUpiText(ocrJoined, duplicateCandidates, pdf.numPages, 'UPI Statement');
         if (genRes.transactions.length > 0) return genRes;
       }
     } finally {

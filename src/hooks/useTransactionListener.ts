@@ -44,6 +44,11 @@ export const useTransactionListener = () => {
           timestamp: data.timestamp || Date.now(),
           rawText: data.rawText || '',
           reference: data.reference,
+          source: /accessibility/i.test(data.captureSource || '')
+            ? 'accessibility'
+            : /sms/i.test(data.captureSource || '')
+            ? 'sms'
+            : 'notification',
         });
 
         try {
@@ -108,6 +113,7 @@ export const useTransactionListener = () => {
               description: data.notes || (pendingTx ? pendingTx.rawText : 'Captured via Smart Overlay'),
               status: 'approved',
               isReimbursement: !!data.isReimbursement,
+              source: pendingTx?.source ?? 'notification',
               type: data.type || 'debit',
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),

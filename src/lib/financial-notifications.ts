@@ -50,6 +50,7 @@ export interface FinancialNotificationPlugin {
     amount: number;
     merchant: string;
     source: string;
+    captureSource?: string;
     appName: string;
     confidence: number;
     type: string;

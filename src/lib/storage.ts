@@ -8,15 +8,22 @@ export const storageService = {
   getExpenses(): Expense[] {
     try {
       const stored = localStorage.getItem(STORAGE_KEY);
-      return stored ? JSON.parse(stored) : [];
+      const expenses = stored ? JSON.parse(stored) as Expense[] : [];
+      return Array.isArray(expenses)
+        ? expenses.map((expense) => ({ ...expense, source: expense.source ?? 'manual' }))
+        : [];
     } catch {
       return [];
     }
   },
 
   saveExpenses(expenses: Expense[]): Expense[] {
+    const withSources = expenses.map((expense) => ({
+      ...expense,
+      source: expense.source ?? 'manual',
+    }));
     try {
-      storageEngine.set(STORAGE_KEY, JSON.stringify(expenses));
+      storageEngine.set(STORAGE_KEY, JSON.stringify(withSources));
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('expenses-updated'));
         
@@ -32,13 +39,14 @@ export const storageService = {
     } catch (error) {
       console.error('Error saving expenses:', error);
     }
-    return expenses;
+    return withSources;
   },
 
   addExpense(expense: Expense): Expense[] {
     const expenses = this.getExpenses();
-    expenses.unshift(expense);
-    syncService.enqueue('add', expense.id, expense);
+    const sourcedExpense = { ...expense, source: expense.source ?? 'manual' };
+    expenses.unshift(sourcedExpense);
+    syncService.enqueue('add', sourcedExpense.id, sourcedExpense);
     return this.saveExpenses(expenses);
   },
 
@@ -46,7 +54,9 @@ export const storageService = {
     if (newExpenses.length === 0) return this.getExpenses();
     const expenses = this.getExpenses();
     const existingIds = new Set(expenses.map((e) => e.id));
-    const uniqueNew = newExpenses.filter((e) => !existingIds.has(e.id));
+    const uniqueNew = newExpenses
+      .filter((e) => !existingIds.has(e.id))
+      .map((expense) => ({ ...expense, source: expense.source ?? 'manual' }));
     if (uniqueNew.length === 0) return expenses;
     uniqueNew.forEach((exp) => syncService.enqueue('add', exp.id, exp));
     return this.saveExpenses([...uniqueNew, ...expenses]);
@@ -56,7 +66,11 @@ export const storageService = {
     const expenses = this.getExpenses();
     const index = expenses.findIndex(e => e.id === expense.id);
     if (index !== -1) {
-      expenses[index] = { ...expense, updatedAt: new Date().toISOString() };
+      expenses[index] = {
+        ...expense,
+        source: expense.source ?? expenses[index].source ?? 'manual',
+        updatedAt: new Date().toISOString(),
+      };
       syncService.enqueue('update', expense.id, expenses[index]);
       return this.saveExpenses(expenses);
     }

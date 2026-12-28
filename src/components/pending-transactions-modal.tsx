@@ -133,6 +133,7 @@ export function PendingTransactionsModal({ onAddExpense }: PendingTransactionsMo
         paidBy: paidBy,
         split: split,
         type: pendingTx.type || 'debit',
+        source: pendingTx.source ?? 'manual',
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       } as any;

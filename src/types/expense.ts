@@ -1,6 +1,14 @@
 export type ExpenseStatus = 'pending' | 'approved' | 'reimbursed' | 'rejected';
 
 export type ExpenseCategory = string;
+export type TransactionSource =
+  | 'sms'
+  | 'notification'
+  | 'accessibility'
+  | 'share_text'
+  | 'share_image'
+  | 'pdf_import'
+  | 'manual';
 
 export interface Expense {
   id: string;
@@ -19,6 +27,7 @@ export interface Expense {
   split?: import('./split').ExpenseSplit;
   tripId?: string;
   type?: 'debit' | 'credit';
+  source?: TransactionSource;
   createdAt: string;
   updatedAt: string;
 }
