@@ -117,6 +117,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
   const [isFabOpen, setIsFabOpen] = useState(false);
   const [autoOpenExpenseForm, setAutoOpenExpenseForm] = useState(false);
   const [sharedDraftExpense, setSharedDraftExpense] = useState<Expense | undefined>(undefined);
+  const [isCapturedExpenseEdit, setIsCapturedExpenseEdit] = useState(false);
   const [settlementMatch, setSettlementMatch] = useState<SettlementMatch | null>(null);
   const [expenseToDelete, setExpenseToDelete] = useState<Expense | null>(null);
   const [isSmsScanOpen, setIsSmsScanOpen] = useState(false);
@@ -197,16 +198,19 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       setIsAskBuxOpen(true);
       haptics.selection();
     };
-    const warnIfShareDuplicate = (amount: number, sharedText = '') => {
-      if (amount <= 0) return;
+    const warnIfShareDuplicate = (amount: number, sharedText = '', vendor = '') => {
+      if (amount <= 0) return false;
       const parsedReference = sharedText.match(/\b(?:utr|upi\s*ref(?:erence)?|ref(?:erence)?(?:\s*(?:no|#))?|transaction\s*(?:id|ref))\s*[:.#-]?\s*([A-Z0-9-]{6,})/i)?.[1]?.toLowerCase();
       const now = Date.now();
+      const normalizedVendor = vendor.trim().toLowerCase();
       const duplicateInExpenses = storageService.getExpenses().some((expense) => {
         const referenceMatch = parsedReference && `${expense.description} ${expense.vendor}`.toLowerCase().includes(parsedReference);
         const createdAt = expense.createdAt ? new Date(expense.createdAt).getTime() : NaN;
-        return Boolean(referenceMatch) || (
-          Math.abs(expense.amount - amount) <= 1 &&
-          Number.isFinite(createdAt) && Math.abs(createdAt - now) <= 5 * 60_000
+        const sameVendor = normalizedVendor && expense.vendor.trim().toLowerCase() === normalizedVendor;
+        const withinWindow = Number.isFinite(createdAt) && Math.abs(createdAt - now) <= 5 * 60_000;
+        return (Boolean(referenceMatch) && withinWindow) || (
+          sameVendor && Math.abs(expense.amount - amount) <= 1 &&
+          withinWindow
         );
       });
       const duplicateInQueue = useTransactionStore.getState().transactions.some((transaction) => {
@@ -214,16 +218,20 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
           transaction.reference?.toLowerCase() === parsedReference ||
           transaction.rawText.toLowerCase().includes(parsedReference)
         );
-        return Boolean(referenceMatch) || (
-          Math.abs(transaction.amount - amount) <= 1 &&
-          Math.abs(transaction.timestamp - now) <= 5 * 60_000
+        const sameVendor = normalizedVendor && transaction.merchant.trim().toLowerCase() === normalizedVendor;
+        const withinWindow = Math.abs(transaction.timestamp - now) <= 5 * 60_000;
+        return (Boolean(referenceMatch) && withinWindow) || (
+          sameVendor && Math.abs(transaction.amount - amount) <= 1 &&
+          withinWindow
         );
       });
-      if (duplicateInExpenses || duplicateInQueue) {
+      const duplicate = Boolean(duplicateInExpenses || duplicateInQueue);
+      if (duplicate) {
         toast.warning('Possible duplicate transaction', {
-          description: 'A matching amount and time or payment reference is already recorded or queued.',
+          description: 'A matching amount, merchant and time or payment reference is already recorded or queued.',
         });
       }
+      return duplicate;
     };
     const handleShareIntent = async (e: Event) => {
       const detail = (e as CustomEvent).detail as { shareId?: string; type?: 'text' | 'image'; text?: string; dataUrl?: string } | undefined;
@@ -241,7 +249,8 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       const parsedSms = sharedText ? smsParser.parse(sharedText) : null;
       const parsedNlp = sharedText && !parsedSms ? nlpEngine.parse(sharedText) : null;
       const parsedAmount = parsedSms?.amount || parsedNlp?.amount || 0;
-      warnIfShareDuplicate(parsedAmount, sharedText);
+      const parsedVendor = parsedSms?.vendor || parsedNlp?.vendor || '';
+      const shareDuplicate = warnIfShareDuplicate(parsedAmount, sharedText, parsedVendor);
 
       if (detail.type === 'text' && detail.text) {
         const sms = parsedSms;
@@ -250,6 +259,44 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
         const vendor = sms?.vendor || nlp?.vendor || '';
         const date = sms?.date || nlp?.date || today;
         const category = localIntelligence.predictCategory(`${vendor} ${detail.text}`, amount);
+        const clearCapture = amount > 0 && Boolean(vendor.trim()) && !/^(unknown|unknown merchant)$/i.test(vendor.trim());
+        if (clearCapture && !shareDuplicate) {
+          const now = new Date().toISOString();
+          const expense: Expense = {
+            id: `SHARE_${Math.random().toString(36).slice(2, 11)}`,
+            amount,
+            vendor: vendor.trim(),
+            date,
+            category,
+            description: detail.text,
+            status: 'approved',
+            isReimbursement: false,
+            currency: 'INR',
+            type: 'debit',
+            source: 'share_text',
+            createdAt: now,
+            updatedAt: now,
+          };
+          const updated = storageService.addExpense(expense);
+          setExpenses(updated);
+          toast.success(`Added ₹${amount} · ${vendor}`, {
+            duration: 7000,
+            action: {
+              label: 'Edit',
+              onClick: () => window.dispatchEvent(new CustomEvent('edit-captured-expense', { detail: expense })),
+            },
+            cancel: {
+              label: 'Undo',
+              onClick: () => {
+                setExpenses(storageService.deleteExpense(expense.id));
+                toast.info('Capture undone');
+              },
+            },
+          });
+          haptics.success();
+          return;
+        }
+        setIsCapturedExpenseEdit(false);
         setSharedDraftExpense({
           id: 'SHARE_' + Math.random().toString(36).substring(2, 10),
           amount,
@@ -266,10 +313,11 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
         });
         setAutoOpenExpenseForm(true);
       } else if (detail.type === 'image' && detail.dataUrl) {
+        setIsCapturedExpenseEdit(false);
         const toastId = toast.loading('Scanning shared receipt...');
         try {
           const ocr = await ocrService.scanReceipt(detail.dataUrl);
-          warnIfShareDuplicate(ocr.amount || 0);
+          warnIfShareDuplicate(ocr.amount || 0, '', ocr.vendor || '');
           const storedRef = await mediaStorage.saveImage('receipt_' + Date.now(), detail.dataUrl);
           toast.dismiss(toastId);
           setSharedDraftExpense({
@@ -318,6 +366,13 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
         haptics.medium();
       }
     };
+    const handleEditCapturedExpense = (e: Event) => {
+      const expense = (e as CustomEvent<Expense>).detail;
+      if (!expense) return;
+      setIsCapturedExpenseEdit(true);
+      setSharedDraftExpense(expense);
+      setAutoOpenExpenseForm(true);
+    };
 
     window.addEventListener('settings-updated', handleSettingsUpdate);
     window.addEventListener('expenses-updated', handleExpensesUpdate);
@@ -327,6 +382,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
     window.addEventListener('open-ask-bux', handleOpenAskBux);
     window.addEventListener('app-share-intent', handleShareIntent);
     window.addEventListener('upi-settlement-match', handleSettlementMatch);
+    window.addEventListener('edit-captured-expense', handleEditCapturedExpense);
 
     // Recover ACTION_SEND payloads saved before React mounted on a cold start.
     const nativeBridge = (window as Window & {
@@ -353,6 +409,7 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       window.removeEventListener('open-ask-bux', handleOpenAskBux);
       window.removeEventListener('app-share-intent', handleShareIntent);
       window.removeEventListener('upi-settlement-match', handleSettlementMatch);
+      window.removeEventListener('edit-captured-expense', handleEditCapturedExpense);
     };
   }, [navigateToLegacyTab]);
 
@@ -638,14 +695,20 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
             <Suspense fallback={null}>
               <ExpenseForm
                 onSubmit={(exp) => {
-                  handleAddExpense(exp);
+                  if (isCapturedExpenseEdit) handleUpdateExpense(exp);
+                  else handleAddExpense(exp);
                   setSharedDraftExpense(undefined);
+                  setIsCapturedExpenseEdit(false);
                 }}
                 initialData={sharedDraftExpense}
+                isEdit={isCapturedExpenseEdit}
                 open={autoOpenExpenseForm}
                 onOpenChange={(open) => {
                   setAutoOpenExpenseForm(open);
-                  if (!open) setSharedDraftExpense(undefined);
+                  if (!open) {
+                    setSharedDraftExpense(undefined);
+                    setIsCapturedExpenseEdit(false);
+                  }
                 }}
                 trigger={null}
               />

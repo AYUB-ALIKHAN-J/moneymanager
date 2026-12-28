@@ -17,6 +17,15 @@ export interface Transaction {
   status: 'pending' | 'completed' | 'ignored';
 }
 
+const normalizeSource = (source: unknown): TransactionSource => {
+  if (source === 'accessibility') return 'notification';
+  if (source === 'sms' || source === 'notification' || source === 'share_text' ||
+      source === 'share_image' || source === 'ocr_camera' || source === 'pdf_import' || source === 'manual') {
+    return source;
+  }
+  return 'manual';
+};
+
 interface TransactionState {
   transactions: Transaction[];
   addTransaction: (
@@ -32,11 +41,19 @@ export const useTransactionStore = create<TransactionState>()(
     (set) => ({
       transactions: [],
       addTransaction: (tx) => set((state) => {
-        // 1. Deduplicate against existing queued transactions (any status) by rawText OR same amount within 2 minutes
+        // 1. Deduplicate queued transactions only when reference or merchant/amount/time agree.
         const isDuplicateInQueue = state.transactions.some(
-          (t) =>
-            (t.rawText && tx.rawText && t.rawText === tx.rawText && Math.abs(t.timestamp - tx.timestamp) < 120_000) ||
-            (Math.abs(t.amount - tx.amount) <= 1 && Math.abs(t.timestamp - tx.timestamp) < 120_000)
+          (t) => {
+            const withinWindow = Math.abs(t.timestamp - tx.timestamp) <= 300_000;
+            const sameMerchant = t.merchant.trim().toLowerCase() === tx.merchant.trim().toLowerCase();
+            const reference = tx.reference?.trim().toLowerCase();
+            const sameReference = Boolean(reference) && t.reference?.trim().toLowerCase() === reference;
+            return withinWindow && (
+              (t.rawText && tx.rawText && t.rawText === tx.rawText) ||
+              sameReference ||
+              (sameMerchant && Math.abs(t.amount - tx.amount) <= 1)
+            );
+          }
         );
         if (isDuplicateInQueue) return state;
 
@@ -44,11 +61,13 @@ export const useTransactionStore = create<TransactionState>()(
         try {
           const rawExpenses = typeof localStorage !== 'undefined' ? localStorage.getItem('reimburse_expenses_v2') : null;
           if (rawExpenses) {
-            const saved = JSON.parse(rawExpenses) as Array<{ amount?: number; createdAt?: string }>;
+            const saved = JSON.parse(rawExpenses) as Array<{ amount?: number; vendor?: string; createdAt?: string }>;
             const alreadySavedNatively = saved.some((e) => {
               if (typeof e.amount !== 'number' || Math.abs(e.amount - tx.amount) > 1) return false;
               const createdMs = e.createdAt ? new Date(e.createdAt).getTime() : 0;
-              return !isNaN(createdMs) && Math.abs(tx.timestamp - createdMs) < 300_000;
+              const sameMerchant = e.vendor?.trim().toLowerCase() === tx.merchant.trim().toLowerCase();
+              return Number.isFinite(createdMs) && createdMs > 0 && sameMerchant &&
+                Math.abs(tx.timestamp - createdMs) <= 300_000;
             });
             if (alreadySavedNatively) {
               return state;
@@ -60,7 +79,7 @@ export const useTransactionStore = create<TransactionState>()(
 
         const newTx: Transaction = {
           ...tx,
-          source: tx.source ?? 'manual',
+          source: normalizeSource(tx.source),
           id: Math.random().toString(36).substring(2, 11),
           status: 'pending'
         };
@@ -88,7 +107,7 @@ export const useTransactionStore = create<TransactionState>()(
           ...persisted,
           transactions: (persisted.transactions ?? []).map((transaction) => ({
             ...transaction,
-            source: transaction.source ?? 'manual',
+            source: normalizeSource(transaction.source),
           })),
         };
       },

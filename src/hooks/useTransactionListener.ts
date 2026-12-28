@@ -4,9 +4,42 @@ import { useTransactionStore } from '../lib/useTransactionStore';
 import { categoryService } from '../lib/category-service';
 import { toast } from '@/lib/toast';
 import { haptics } from '../lib/haptics';
+import type { Expense } from '@/types/expense';
+import type { TransactionSource } from '@/types/expense';
 
 // Module-level cache to ensure persistent set deduplication across strict mode double mounts or component lifecycles
 const processedEventIds = new Set<string>();
+
+const isClearCapture = (data: {
+  amount?: number;
+  merchant?: string;
+  type?: string;
+  confidence?: number;
+}) =>
+  Number(data.amount) > 0 &&
+  (data.type === 'debit' || data.type === 'credit') &&
+  Boolean(data.merchant?.trim()) &&
+  !/^(unknown|unknown merchant|unknown payee)$/i.test(data.merchant!.trim()) &&
+  Number(data.confidence) >= 75;
+
+function showCaptureFeedback(expense: Expense) {
+  toast.success(`Added ₹${expense.amount} · ${expense.vendor}`, {
+    duration: 7000,
+    action: {
+      label: 'Edit',
+      onClick: () => window.dispatchEvent(new CustomEvent('edit-captured-expense', { detail: expense })),
+    },
+    cancel: {
+      label: 'Undo',
+      onClick: async () => {
+        const { storageService } = await import('../lib/storage');
+        storageService.deleteExpense(expense.id);
+        window.dispatchEvent(new Event('expenses-updated'));
+        toast.info('Capture undone');
+      },
+    },
+  });
+}
 
 export const useTransactionListener = () => {
   useEffect(() => {
@@ -36,7 +69,8 @@ export const useTransactionListener = () => {
           await FinancialNotification.acknowledgeEvent({ id: data.eventId }).catch(() => {});
         }
 
-        useTransactionStore.getState().addTransaction({
+        const source: TransactionSource = /sms/i.test(data.captureSource || '') ? 'sms' : 'notification';
+        const transaction = {
           amount: data.amount,
           merchant: data.merchant,
           type: (data.type as any) || 'debit',
@@ -44,12 +78,65 @@ export const useTransactionListener = () => {
           timestamp: data.timestamp || Date.now(),
           rawText: data.rawText || '',
           reference: data.reference,
-          source: /accessibility/i.test(data.captureSource || '')
-            ? 'accessibility'
-            : /sms/i.test(data.captureSource || '')
-            ? 'sms'
-            : 'notification',
+          source,
+        };
+        const clearCapture = isClearCapture(data);
+        const { storageService } = await import('../lib/storage');
+        const timestamp = Number(transaction.timestamp);
+        const reference = String(data.reference || '').trim().toLowerCase();
+        const withinWindow = (value: number) => Number.isFinite(value) && Math.abs(value - timestamp) <= 5 * 60_000;
+        const duplicateInExpenses = storageService.getExpenses().some((expense) => {
+          const referenceMatch = Boolean(data.reference) &&
+            `${expense.description} ${expense.vendor}`.toLowerCase().includes(String(data.reference).toLowerCase());
+          const createdAt = expense.createdAt ? new Date(expense.createdAt).getTime() : NaN;
+          const sameMerchant = expense.vendor.trim().toLowerCase() === String(data.merchant || '').trim().toLowerCase();
+          return (referenceMatch && withinWindow(createdAt)) || (
+            sameMerchant && Math.abs(expense.amount - Number(data.amount)) <= 1 &&
+            withinWindow(createdAt)
+          );
         });
+        const duplicateInQueue = useTransactionStore.getState().transactions.some((pending) => {
+          if (pending.status !== 'pending') return false;
+          const pendingReference = String(pending.reference || '').trim().toLowerCase();
+          const referenceMatch = Boolean(reference) && (
+            pendingReference === reference || pending.rawText.toLowerCase().includes(reference)
+          );
+          const sameMerchant = pending.merchant.trim().toLowerCase() === String(data.merchant || '').trim().toLowerCase();
+          return (referenceMatch && withinWindow(pending.timestamp)) || (
+            sameMerchant && Math.abs(pending.amount - Number(data.amount)) <= 1 &&
+            withinWindow(pending.timestamp)
+          );
+        });
+        const duplicate = duplicateInExpenses || duplicateInQueue;
+
+        if (clearCapture && !duplicate) {
+          const capturedAt = new Date(timestamp);
+          const expense: Expense = {
+            id: `TXN_${data.eventId || Math.random().toString(36).slice(2, 11)}`,
+            amount: Number(data.amount),
+            vendor: String(data.merchant).trim(),
+            category: 'other',
+            date: capturedAt.toISOString().slice(0, 10),
+            description: String(data.rawText || 'Captured from a financial notification'),
+            status: 'approved',
+            currency: 'INR',
+            isReimbursement: false,
+            type: transaction.type,
+            source,
+            createdAt: capturedAt.toISOString(),
+            updatedAt: new Date().toISOString(),
+          };
+          storageService.addExpense(expense);
+          window.dispatchEvent(new Event('expenses-updated'));
+          showCaptureFeedback(expense);
+          haptics.success();
+        } else if (!duplicate) {
+          useTransactionStore.getState().addTransaction(transaction);
+        } else {
+          toast.warning('Possible duplicate transaction', {
+            description: `A matching ${data.merchant || 'merchant'} transaction is already recorded.`,
+          });
+        }
 
         try {
           const [{ storageService }, { findMatchingSplitOrClaim }, { accountBalanceService }] = await Promise.all([

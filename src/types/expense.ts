@@ -4,9 +4,9 @@ export type ExpenseCategory = string;
 export type TransactionSource =
   | 'sms'
   | 'notification'
-  | 'accessibility'
   | 'share_text'
   | 'share_image'
+  | 'ocr_camera'
   | 'pdf_import'
   | 'manual';
 
