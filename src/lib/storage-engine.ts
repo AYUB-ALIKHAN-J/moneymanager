@@ -2,6 +2,43 @@ import { Capacitor } from '@capacitor/core';
 import { Preferences } from '@capacitor/preferences';
 import { isHeavyStorageKey, sqliteStorage } from '@/lib/sqlite-storage';
 
+let initQueue: Promise<void> = Promise.resolve();
+
+function mergeJsonArrays(existingJson: string, incomingJson: string): string | null {
+  try {
+    const existing = JSON.parse(existingJson);
+    const incoming = JSON.parse(incomingJson);
+    if (!Array.isArray(existing) || !Array.isArray(incoming)) {
+      return null;
+    }
+
+    const existingIds = new Set<string>();
+    for (const item of existing) {
+      if (item && typeof item === 'object' && typeof (item as { id?: unknown }).id === 'string') {
+        existingIds.add((item as { id: string }).id);
+      }
+    }
+
+    const newItems = incoming.filter((item) => {
+      if (!item || typeof item !== 'object') return false;
+      const id = (item as { id?: unknown }).id;
+      if (typeof id === 'string') {
+        if (existingIds.has(id)) return false;
+        existingIds.add(id);
+      }
+      return true;
+    });
+
+    if (newItems.length === 0) {
+      return existingJson;
+    }
+
+    return JSON.stringify([...newItems, ...existing]);
+  } catch {
+    return null;
+  }
+}
+
 /**
  * Robust mobile-first storage engine that combines the speed of synchronous
  * localStorage with SQLite (for heavy/relational data) and Capacitor Preferences
@@ -9,27 +46,33 @@ import { isHeavyStorageKey, sqliteStorage } from '@/lib/sqlite-storage';
  */
 export const storageEngine = {
   /**
-   * Called once at app startup. Hydrates SQLite heavy data and native Preferences
-   * into memory (localStorage) so the app can run synchronously without async
-   * loading states on every view. Also performs a one-time migration of heavy
-   * keys from Preferences to SQLite on native platforms.
+   * Called once at app startup (and on resume / native overlay save). Hydrates
+   * SQLite heavy data and native Preferences into memory (localStorage) so the
+   * app can run synchronously without async loading states on every view.
+   * Also migrates or merges heavy keys written natively to Preferences into SQLite.
    */
-  async init(): Promise<void> {
+  init(): Promise<void> {
+    const run = initQueue.then(() => this._initInternal());
+    initQueue = run.catch(() => {});
+    return run;
+  },
+
+  async _initInternal(): Promise<void> {
     try {
       const isNative = Capacitor.isNativePlatform();
       const sqliteReady = isNative ? await sqliteStorage.init() : false;
 
       // 1. Hydrate heavy data from SQLite into memory
-      const sqliteKeys = new Set<string>();
+      const sqliteEntries = new Map<string, string>();
       if (sqliteReady) {
         const heavyEntries = await sqliteStorage.getAllHeavyEntries();
         for (const { key, value } of heavyEntries) {
           localStorage.setItem(key, value);
-          sqliteKeys.add(key);
+          sqliteEntries.set(key, value);
         }
       }
 
-      // 2. Hydrate Preferences (and migrate any legacy heavy keys to SQLite)
+      // 2. Hydrate Preferences (and migrate/merge any legacy or natively-persisted heavy keys to SQLite)
       const { keys } = await Preferences.keys();
       for (const key of keys) {
         if (key.startsWith('reimburse_') || key.startsWith('pixel_') || isHeavyStorageKey(key)) {
@@ -37,14 +80,25 @@ export const storageEngine = {
           if (!value) continue;
 
           if (sqliteReady && isHeavyStorageKey(key)) {
-            if (!sqliteKeys.has(key)) {
+            const existingSqliteValue = sqliteEntries.get(key);
+            if (existingSqliteValue === undefined) {
               await sqliteStorage.setHeavyEntry(key, value);
               localStorage.setItem(key, value);
+              sqliteEntries.set(key, value);
+            } else {
+              const merged = mergeJsonArrays(existingSqliteValue, value);
+              if (merged !== null && merged !== existingSqliteValue) {
+                await sqliteStorage.setHeavyEntry(key, merged);
+                localStorage.setItem(key, merged);
+                sqliteEntries.set(key, merged);
+              }
             }
-            // Remove migrated heavy key from Preferences to keep it lightweight
+            // Remove migrated/merged heavy key from Preferences to keep it lightweight
             await Preferences.remove({ key });
           } else {
-            localStorage.setItem(key, value);
+            const existingLocal = localStorage.getItem(key);
+            const merged = existingLocal ? mergeJsonArrays(existingLocal, value) : null;
+            localStorage.setItem(key, merged ?? value);
           }
         }
       }

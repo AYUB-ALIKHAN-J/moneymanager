@@ -639,7 +639,7 @@ class TransactionOverlayService : Service() {
             val prefs = getSharedPreferences("CapacitorStorage", Context.MODE_PRIVATE)
             val storageKey = "reimburse_expenses_v2"
             val existingJsonStr = prefs.getString(storageKey, "[]") ?: "[]"
-            val jsonArray = org.json.JSONArray(existingJsonStr)
+            val jsonArray = if (existingJsonStr.isBlank()) org.json.JSONArray() else org.json.JSONArray(existingJsonStr)
 
             val now = System.currentTimeMillis()
             val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))

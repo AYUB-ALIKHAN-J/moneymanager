@@ -153,6 +153,36 @@ describe('Native Android SQLite Storage & Migration', () => {
     expect(localStorage.getItem('reimburse_expenses_v2')).toBe(JSON.stringify(legacyExpenses));
   });
 
+  it('merges natively persisted overlay expenses from Preferences into existing SQLite expenses', async () => {
+    const existingExpenses = [
+      { id: 'exp-existing', amount: 250, vendor: 'Cafe', status: 'approved' },
+    ];
+    mockSqliteKv.set('reimburse_expenses_v2', {
+      key: 'reimburse_expenses_v2',
+      value: JSON.stringify(existingExpenses),
+      updated_at: Date.now() - 1000,
+    });
+
+    // Simulate TransactionOverlayService saving a new SMS expense into CapacitorStorage
+    const overlayExpenses = [
+      { id: 'TXN_overlay1', amount: 450, vendor: 'Zomato', status: 'approved' },
+    ];
+    mockPreferencesStore.set('reimburse_expenses_v2', JSON.stringify(overlayExpenses));
+
+    await storageEngine.init();
+
+    // Preferences should be cleaned up after merge
+    expect(mockPreferencesStore.has('reimburse_expenses_v2')).toBe(false);
+
+    // Both the newly captured overlay expense and existing expense should be in localStorage and SQLite
+    const hydrated = JSON.parse(localStorage.getItem('reimburse_expenses_v2') || '[]');
+    expect(hydrated).toHaveLength(2);
+    expect(hydrated[0].id).toBe('TXN_overlay1');
+    expect(hydrated[1].id).toBe('exp-existing');
+    expect(mockSqliteExpenses.has('TXN_overlay1')).toBe(true);
+    expect(mockSqliteExpenses.has('exp-existing')).toBe(true);
+  });
+
   it('supports insert, update, and delete for expenses on Android SQLite', async () => {
     await storageEngine.init();
 
