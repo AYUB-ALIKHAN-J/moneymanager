@@ -1,6 +1,8 @@
 import { Expense } from '@/types/expense';
 import { storageEngine } from '@/lib/storage-engine';
 import { syncService } from '@/lib/sync';
+import { settingsService } from '@/lib/settings';
+import { syncNativeWidgetSummary } from '@/lib/native-widget-summary';
 
 const STORAGE_KEY = 'reimburse_expenses_v2';
 
@@ -27,14 +29,9 @@ export const storageService = {
       if (typeof window !== 'undefined') {
         window.dispatchEvent(new Event('expenses-updated'));
         
-        // Trigger native OS widgets redraw
-        import('@capacitor/core').then(({ Capacitor }) => {
-          if (Capacitor.isNativePlatform()) {
-            import('@/lib/financial-notifications').then(({ default: fn }) => {
-              fn.updateWidgets().catch(err => console.error('Failed updating widgets:', err));
-            });
-          }
-        });
+        void syncNativeWidgetSummary(withSources, settingsService.get()).catch((err) =>
+          console.error('Failed updating native money widgets:', err)
+        );
       }
     } catch (error) {
       console.error('Error saving expenses:', error);

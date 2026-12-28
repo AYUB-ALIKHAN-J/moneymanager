@@ -37,6 +37,7 @@ import { Screen, useGlobalBackListener, useBackHandler } from '@/components/ui/m
 import { MobileDock } from '@/components/shell/MobileDock';
 import { MoneySpace } from '@/components/shell/MoneySpace';
 import { LifeSpace } from '@/components/shell/LifeSpace';
+import { FEATURES } from '@/config/features';
 import { BiometricLock } from '@/components/biometric-lock';
 import { SMSExpenseNudge } from '@/components/sms-expense-nudge';
 import { PermissionGuard } from '@/components/permission-guard';
@@ -495,10 +496,10 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
   return (
     <BiometricLock enabled={!!settings.biometricLock} deferPrompt={splashActive}>
       <PermissionGuard>
-        <GlobalLiveWorkoutBar
+        {FEATURES.gym && <GlobalLiveWorkoutBar
           dockHidden={hideDock}
           suppressed={activeLifeModule === 'gym'}
-        />
+        />}
 
         <div className="min-h-[100dvh] bg-background text-foreground max-w-[480px] mx-auto relative overflow-x-hidden">
           <AnimatePresence mode="wait" custom={navDirection}>

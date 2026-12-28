@@ -15,6 +15,7 @@ import {
   Settings,
   ArrowDownLeft,
 } from 'lucide-react';
+import { FEATURES } from '@/config/features';
 
 /** Legacy 11-tab union preserved so existing modules & app-navigate events keep working */
 export type Tab =
@@ -45,7 +46,9 @@ export interface SpaceConfig {
 export const DOCK_SPACES: SpaceConfig[] = [
   { id: 'home', label: 'Home', icon: Home },
   { id: 'money', label: 'Money', icon: Wallet },
-  { id: 'life', label: 'Life', icon: Sparkles },
+  ...(FEATURES.garage || FEATURES.trips || FEATURES.dining || FEATURES.gym || FEATURES.media
+    ? [{ id: 'life' as const, label: 'Life', icon: Sparkles }]
+    : []),
   { id: 'you', label: 'You', icon: User },
 ];
 
@@ -57,7 +60,7 @@ export const MONEY_SUB_TABS: { id: MoneySubTab; label: string; icon: any }[] = [
   { id: 'charts', label: 'Charts', icon: BarChart3 },
 ];
 
-export const LIFE_MODULES: {
+const ALL_LIFE_MODULES: {
   id: LifeModuleId;
   label: string;
   description: string;
@@ -70,6 +73,16 @@ export const LIFE_MODULES: {
   { id: 'gym', label: 'Gym', description: 'Workouts & streak', icon: Dumbbell, color: '#5659E8' },
   { id: 'media', label: 'Watchlist', description: 'Movies, shows & books', icon: Clapperboard, color: '#9255D8' },
 ];
+
+export const LIFE_MODULES = ALL_LIFE_MODULES.filter((module) => {
+  switch (module.id) {
+    case 'vehicle': return FEATURES.garage;
+    case 'trips': return FEATURES.trips;
+    case 'food': return FEATURES.dining;
+    case 'gym': return FEATURES.gym;
+    case 'media': return FEATURES.media;
+  }
+});
 
 export const NAV_ITEMS_CONFIG: Record<Tab, { id: Tab; label: string; icon: any }> = {
   dashboard: { id: 'dashboard', label: 'Home', icon: Home },
@@ -105,11 +118,15 @@ export function resolveLegacyTab(tab: Tab): {
     case 'analytics':
       return { space: 'money', moneyTab: 'charts' };
     case 'vehicle':
+      return FEATURES.garage ? { space: 'life', lifeModule: tab } : { space: 'home' };
     case 'trips':
+      return FEATURES.trips ? { space: 'life', lifeModule: tab } : { space: 'home' };
     case 'food':
+      return FEATURES.dining ? { space: 'life', lifeModule: tab } : { space: 'home' };
     case 'gym':
+      return FEATURES.gym ? { space: 'life', lifeModule: tab } : { space: 'home' };
     case 'media':
-      return { space: 'life', lifeModule: tab };
+      return FEATURES.media ? { space: 'life', lifeModule: tab } : { space: 'home' };
     case 'settings':
       return { space: 'you' };
     default:

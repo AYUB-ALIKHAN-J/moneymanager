@@ -28,6 +28,7 @@ import { Sheet } from '@/components/ui/m';
 import { cameraPhotoToDataUrl, compressImageDataUrl } from '@/lib/image-utils';
 import { mediaStorage } from '@/lib/media-storage';
 import { MediaImage } from '@/components/ui/m';
+import { ReceiptPrivacyEditor } from '@/components/ReceiptPrivacyEditor';
 
 interface ReceiptWalletProps {
   expenses: Expense[];
@@ -40,6 +41,13 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
   const [longPressedId, setLongPressedId] = useState<string | null>(null);
   const [viewingReceipt, setViewingReceipt] = useState<ReceiptDraft | null>(null);
   const [showSourcePicker, setShowSourcePicker] = useState(false);
+  const [capturedReview, setCapturedReview] = useState<{
+    imageUri: string;
+    dataUrl: string;
+    ocrText?: string;
+    source: 'ocr_camera' | 'manual';
+    reviewed: boolean;
+  } | null>(null);
 
   // OCR state
   const [ocrStatus, setOcrStatus] = useState<string>('');
@@ -116,6 +124,46 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
     }
   };
 
+  const handleEnterManually = (receipt: ReceiptDraft) => {
+    setParsedData({
+      vendor: '',
+      amount: 0,
+      date: format(new Date(), 'yyyy-MM-dd'),
+      category: 'other',
+      rawText: receipt.ocrText || '',
+    });
+    setProcessingReceipt(receipt);
+  };
+
+  const handleSaveCaptured = async (processWithOcr: boolean) => {
+    if (!capturedReview) return;
+    if (!capturedReview.reviewed) {
+      toast.error('Review the receipt and apply the privacy step first');
+      return;
+    }
+    try {
+      const imageUri = await mediaStorage.saveImage('wallet_' + Date.now(), capturedReview.dataUrl);
+      const saved = await walletService.addReceipt(imageUri, capturedReview.ocrText, capturedReview.source);
+      if (!saved) {
+        toast.error('Storage full — delete old receipts to save new ones');
+        return;
+      }
+      const receipt = walletService.getReceipts()[0];
+      if (!receipt) {
+        toast.error('Saved receipt could not be reopened');
+        return;
+      }
+      setCapturedReview(null);
+      haptics.success();
+      reload();
+      if (processWithOcr) void handleStartOCR(receipt);
+      else handleEnterManually(receipt);
+    } catch (error) {
+      console.error('Could not save captured receipt:', error);
+      toast.error('Could not save receipt on this device');
+    }
+  };
+
   const handleCapture = (source: CameraSource) => {
     setShowSourcePicker(false);
     setTimeout(async () => {
@@ -132,38 +180,31 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
           if (nativeDoc?.cancelled) return;
         }
 
-        let mediaRef = nativeDoc?.mediaRef || null;
-        if (!mediaRef) {
-          let rawDataUrl = nativeDoc?.dataUrl || null;
-          if (!rawDataUrl) {
-            const image = await Camera.getPhoto({
-              quality: 80,
-              width: 1400,
-              height: 1400,
-              correctOrientation: true,
-              allowEditing: false,
-              resultType: CameraResultType.DataUrl,
-              source,
-            });
-            rawDataUrl = cameraPhotoToDataUrl(image);
-          }
-          if (rawDataUrl) {
-            const compressed = await compressImageDataUrl(rawDataUrl);
-            mediaRef = await mediaStorage.saveImage('wallet_' + Date.now(), compressed);
-          }
+        let rawDataUrl = nativeDoc?.dataUrl || null;
+        if (!rawDataUrl && nativeDoc?.mediaRef) {
+          rawDataUrl = await mediaStorage.resolveImageAsDataUrl(nativeDoc.mediaRef);
         }
-
-        if (mediaRef) {
-          const saved = await walletService.addReceipt(mediaRef, nativeDoc?.text);
-          if (saved) {
-            haptics.success();
-            reload();
-            toast.success(nativeDoc ? 'Auto-cropped receipt saved to wallet' : 'Saved to wallet');
-          } else {
-            haptics.warning();
-            toast.error('Storage full — delete old receipts to save new ones');
-          }
+        if (!rawDataUrl && !nativeDoc?.mediaRef) {
+          const image = await Camera.getPhoto({
+            quality: 80,
+            width: 1200,
+            height: 1200,
+            correctOrientation: true,
+            allowEditing: true,
+            resultType: CameraResultType.DataUrl,
+            source,
+          });
+          rawDataUrl = cameraPhotoToDataUrl(image);
         }
+        if (!rawDataUrl) throw new Error('Could not load the receipt image for review');
+        const previewUri = await compressImageDataUrl(rawDataUrl, 1200, 0.78);
+        setCapturedReview({
+          imageUri: previewUri,
+          dataUrl: previewUri,
+          ...(nativeDoc?.text ? { ocrText: nativeDoc.text } : {}),
+          source: source === CameraSource.Camera ? 'ocr_camera' : 'manual',
+          reviewed: false,
+        });
       } catch (error: unknown) {
         console.error('Camera error:', error);
         const msg = String((error as { message?: unknown })?.message || '').toLowerCase();
@@ -198,6 +239,7 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
       status: 'pending',
       receiptImage: processingReceipt.imageUri,
       isReimbursement: false,
+      source: processingReceipt.source || 'manual',
       createdAt: new Date().toISOString(),
       updatedAt: new Date().toISOString(),
     };
@@ -340,6 +382,31 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
         </div>
       </Sheet>
 
+      <Sheet
+        open={!!capturedReview}
+        onOpenChange={(open) => !open && setCapturedReview(null)}
+        title="Review receipt"
+        subtitle="Check the crop and hide card or account details before keeping it. This stays on this device."
+        footer={
+          <div className="grid grid-cols-2 gap-2">
+            <button type="button" disabled={!capturedReview?.reviewed} onClick={() => void handleSaveCaptured(false)} className="min-h-[48px] rounded-tile bg-surface-2 text-foreground type-label font-semibold disabled:opacity-50">
+              Enter manually
+            </button>
+            <button type="button" disabled={!capturedReview?.reviewed} onClick={() => void handleSaveCaptured(true)} className="min-h-[48px] rounded-tile bg-primary text-primary-foreground type-label font-semibold disabled:opacity-50">
+              Save &amp; scan
+            </button>
+          </div>
+        }
+      >
+        {capturedReview && capturedReview.dataUrl && (
+          <ReceiptPrivacyEditor
+            imageDataUrl={capturedReview.dataUrl}
+            onApply={(imageDataUrl) => setCapturedReview({ ...capturedReview, imageUri: imageDataUrl, dataUrl: imageDataUrl, reviewed: true })}
+            onCancel={() => setCapturedReview(null)}
+          />
+        )}
+      </Sheet>
+
       {/* Grid or Empty State */}
       {receipts.length === 0 ? (
         <div className="text-center py-12 px-4 border border-dashed border-border rounded-card bg-surface-1">
@@ -361,6 +428,7 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
               <ReceiptItem
                 receipt={r}
                 onSelect={() => handleStartOCR(r)}
+                onManual={() => handleEnterManually(r)}
                 onDelete={(id) => {
                   walletService.removeReceipt(id, { deleteMedia: true });
                   reload();
@@ -399,6 +467,7 @@ export function ReceiptWallet({ onAddExpense }: ReceiptWalletProps) {
 function ReceiptItem({
   receipt,
   onSelect,
+  onManual,
   onDelete,
   onView,
   isLongPressed,
@@ -406,6 +475,7 @@ function ReceiptItem({
 }: {
   receipt: ReceiptDraft;
   onSelect: () => void;
+  onManual: () => void;
   onDelete: (id: string) => void;
   onView: (r: ReceiptDraft) => void;
   isLongPressed: boolean;
@@ -493,6 +563,18 @@ function ReceiptItem({
             >
               <Check className="h-3.5 w-3.5" strokeWidth={1.75} />
               <span>Process</span>
+            </button>
+            <button
+              type="button"
+              onClick={(e) => {
+                e.stopPropagation();
+                onManual();
+                setLongPressedId(null);
+              }}
+              className="w-full h-9 rounded-lg bg-white/15 text-white text-xs font-medium flex items-center justify-center gap-1.5 border border-white/15"
+            >
+              <Receipt className="h-3.5 w-3.5" />
+              <span>Enter manually</span>
             </button>
             <button
               type="button"

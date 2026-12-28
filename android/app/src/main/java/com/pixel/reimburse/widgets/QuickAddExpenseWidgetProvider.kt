@@ -45,6 +45,25 @@ class QuickAddExpenseWidgetProvider : AppWidgetProvider() {
     private fun updateAppWidget(context: Context, appWidgetManager: AppWidgetManager, appWidgetId: Int) {
         val views = RemoteViews(context.packageName, R.layout.widget_one_tap_add)
 
+        val summaryJson = context.getSharedPreferences("BuxmanWidgetData", Context.MODE_PRIVATE)
+            .getString("summary", null)
+        val currentMonth = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
+        val monthSpendText = try {
+            val summary = summaryJson?.let { JSONObject(it) }
+            if (summary != null && summary.optString("month") == currentMonth) {
+                val symbol = when (summary.optString("currency", "INR")) {
+                    "USD" -> "$"
+                    "EUR" -> "€"
+                    "GBP" -> "£"
+                    else -> "₹"
+                }
+                String.format(Locale.getDefault(), "This month: %s%,.0f", symbol, summary.optDouble("monthlySpend", 0.0))
+            } else "This month: open Buxman to sync"
+        } catch (_: Exception) {
+            "This month: open Buxman to sync"
+        }
+        views.setTextViewText(R.id.widget_one_tap_summary, monthSpendText)
+
         // ── Action 1: One-Tap Add Expense ───────────────────────────────
         // Opens OverlayActivity directly — works without the main app being open.
         // We pass amount=0 and merchant="Quick Add" so the overlay shows an empty form.

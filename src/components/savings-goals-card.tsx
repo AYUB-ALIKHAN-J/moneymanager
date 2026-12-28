@@ -1,4 +1,5 @@
 import { useState } from 'react';
+import { format } from 'date-fns';
 import { PiggyBank, Plus, Trash2 } from 'lucide-react';
 import { Card, Sheet, FormField, MobileInput, SectionHeader } from '@/components/ui/m';
 import { formatCurrency } from '@/lib/utils';
@@ -14,6 +15,7 @@ export interface SavingsGoal {
   savedAmount: number;
   color: string;
   createdAt: string;
+  targetDate?: string;
 }
 
 const STORAGE_KEY = 'buxman_savings_goals_v1';
@@ -23,7 +25,12 @@ function loadGoals(): SavingsGoal[] {
   if (typeof window === 'undefined' || !window.localStorage) return [];
   try {
     const raw = window.localStorage.getItem(STORAGE_KEY);
-    return raw ? (JSON.parse(raw) as SavingsGoal[]) : [];
+    return raw
+      ? (JSON.parse(raw) as SavingsGoal[]).map((goal) => ({
+          ...goal,
+          targetDate: typeof goal.targetDate === 'string' ? goal.targetDate : undefined,
+        }))
+      : [];
   } catch {
     return [];
   }
@@ -44,6 +51,7 @@ export function SavingsGoalsCard() {
   const [fundGoal, setFundGoal] = useState<SavingsGoal | null>(null);
   const [goalName, setGoalName] = useState('');
   const [targetStr, setTargetStr] = useState('');
+  const [targetDate, setTargetDate] = useState('');
   const [fundStr, setFundStr] = useState('');
 
   const currency = settingsService.get().currency || 'INR';
@@ -61,6 +69,7 @@ export function SavingsGoalsCard() {
       savedAmount: 0,
       color: GOAL_COLORS[goals.length % GOAL_COLORS.length],
       createdAt: new Date().toISOString(),
+      ...(targetDate ? { targetDate } : {}),
     };
     const updated = [next, ...goals];
     setGoals(updated);
@@ -69,6 +78,7 @@ export function SavingsGoalsCard() {
     toast.success(`Goal "${next.name}" created`);
     setGoalName('');
     setTargetStr('');
+    setTargetDate('');
     setCreateOpen(false);
   };
 
@@ -154,6 +164,14 @@ export function SavingsGoalsCard() {
         <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">
           {goals.map((g) => {
             const pct = Math.min(100, Math.round((g.savedAmount / g.targetAmount) * 100));
+            const remaining = Math.max(0, g.targetAmount - g.savedAmount);
+            const today = new Date();
+            const target = g.targetDate ? new Date(`${g.targetDate}T00:00:00`) : null;
+            const isPastTarget = !!target && target.getTime() < new Date(today.getFullYear(), today.getMonth(), today.getDate()).getTime();
+            const monthsLeft = target
+              ? Math.max(1, (target.getFullYear() - today.getFullYear()) * 12 + target.getMonth() - today.getMonth() + 1)
+              : 0;
+            const monthlySaving = target && !isPastTarget ? remaining / monthsLeft : null;
             const r = 18;
             const c = 2 * Math.PI * r;
             const offset = c - (pct / 100) * c;
@@ -193,6 +211,13 @@ export function SavingsGoalsCard() {
                       {formatCurrency(g.savedAmount, currency)} /{' '}
                       {formatCurrency(g.targetAmount, currency)}
                     </p>
+                    {g.targetDate && (
+                      <p className="type-micro text-muted-foreground truncate mt-0.5">
+                        {isPastTarget
+                          ? 'Target date passed'
+                          : `By ${format(new Date(`${g.targetDate}T00:00:00`), 'MMM d, yyyy')} · save ${formatCurrency(monthlySaving || 0, currency)}/mo`}
+                      </p>
+                    )}
                   </div>
                 </div>
 
@@ -258,6 +283,15 @@ export function SavingsGoalsCard() {
               value={targetStr}
               onChange={(e) => setTargetStr(e.target.value)}
               placeholder="e.g. 50000"
+            />
+          </FormField>
+          <FormField label="Target date (optional)" htmlFor="goal-target-date">
+            <MobileInput
+              id="goal-target-date"
+              type="date"
+              value={targetDate}
+              min={new Date().toISOString().slice(0, 10)}
+              onChange={(e) => setTargetDate(e.target.value)}
             />
           </FormField>
         </div>

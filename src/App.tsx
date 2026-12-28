@@ -22,6 +22,7 @@ import { walletService } from "./lib/modules-storage";
 import { Onboarding } from "./components/onboarding";
 import { metaService } from "./lib/recurring";
 import { googleDriveService } from "./lib/google-drive";
+import { FEATURES } from "./config/features";
 
 import { App as CapApp } from "@capacitor/app";
 
@@ -177,8 +178,8 @@ const App = () => {
           <BrowserRouter future={{ v7_startTransition: true, v7_relativeSplatPath: true }}>
             <Routes>
               <Route path="/" element={<Index splashActive={showSplash} />} />
-              <Route path="/diagnostics" element={<Diagnostics />} />
-              <Route path="/ask-bux-dev" element={<AskBuxDevPage />} />
+              <Route path="/diagnostics" element={FEATURES.devTools ? <Diagnostics /> : <Navigate to="/" replace />} />
+              <Route path="/ask-bux-dev" element={FEATURES.devTools ? <AskBuxDevPage /> : <Navigate to="/" replace />} />
               <Route path="/dashboard" element={<Navigate to="/" replace />} />
               <Route path="/expenses" element={<Navigate to="/" replace />} />
               <Route path="/settings" element={<Navigate to="/" replace />} />

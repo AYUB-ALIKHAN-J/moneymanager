@@ -6,6 +6,7 @@ import { Camera as CapacitorCamera, CameraResultType, CameraSource } from '@capa
 import { toast } from '@/lib/toast';
 
 import { Expense } from '@/types/expense';
+import { isFabActionEnabled } from '@/config/features';
 import { walletService } from '@/lib/modules-storage';
 import { mediaService } from '@/lib/media-service';
 import { settingsService } from '@/lib/settings';
@@ -135,7 +136,7 @@ export function FloatingAddMenu({
   }, []);
 
   const enabledActions = useMemo(
-    () => ALL_FAB_ACTIONS.filter((a) => enabledIds.includes(a.id)),
+    () => ALL_FAB_ACTIONS.filter((a) => isFabActionEnabled(a.id) && enabledIds.includes(a.id)),
     [enabledIds]
   );
 
@@ -173,6 +174,7 @@ export function FloatingAddMenu({
 
   const handleAction = useCallback(
     async (id: string) => {
+      if (!enabledActions.some((action) => action.id === id)) return;
       closeAllMenus();
       if (id === 'snap') {
         try {
@@ -186,17 +188,17 @@ export function FloatingAddMenu({
             if (!rawDataUrl) {
               const image = await CapacitorCamera.getPhoto({
                 quality: 80,
-                width: 1400,
-                height: 1400,
+                width: 1200,
+                height: 1200,
                 correctOrientation: true,
-                allowEditing: false,
+                allowEditing: true,
                 resultType: CameraResultType.DataUrl,
                 source: CameraSource.Camera,
               });
               rawDataUrl = cameraPhotoToDataUrl(image);
             }
             if (rawDataUrl) {
-              const compressed = await compressImageDataUrl(rawDataUrl);
+              const compressed = await compressImageDataUrl(rawDataUrl, 1200, 0.78);
               mediaRef = await mediaStorage.saveImage('wallet_' + Date.now(), compressed);
             }
           }
@@ -231,7 +233,7 @@ export function FloatingAddMenu({
         if (onNavigate) onNavigate('gym');
       }
     },
-    [closeAllMenus, onNavigate]
+    [closeAllMenus, enabledActions, onNavigate]
   );
 
   useEffect(() => {

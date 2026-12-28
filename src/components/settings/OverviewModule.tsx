@@ -21,6 +21,7 @@ import { cn } from '@/lib/utils';
 import { Switch } from '@/components/ui/switch';
 import { Card, ListRow, SegmentedControl } from '@/components/ui/m';
 import { Bux } from '@/components/brand/Bux';
+import { FEATURES } from '@/config/features';
 
 interface OverviewModuleProps {
   onNavigate: (tab: any) => void;
@@ -225,14 +226,14 @@ export function OverviewModule({ onNavigate }: OverviewModuleProps) {
             subtitle="Google Drive sync, JSON export & reset"
             onClick={() => onNavigate('data')}
           />
-          <ListRow
+          {FEATURES.devTools && <ListRow
             icon={Terminal}
             iconColor="#777783"
             title="Diagnostics"
             subtitle="Native bridge & notification logs"
             onClick={() => routerNavigate('/diagnostics')}
-          />
-          {import.meta.env.DEV && (
+          />}
+          {FEATURES.devTools && import.meta.env.DEV && (
             <ListRow
               icon={Terminal}
               iconColor="#5659E8"
@@ -250,20 +251,20 @@ export function OverviewModule({ onNavigate }: OverviewModuleProps) {
           Integrations
         </p>
         <div className="space-y-2">
-          <ListRow
+          {FEATURES.spotify && <ListRow
             icon={Music}
             iconColor="#36A66B"
             title="Spotify"
             subtitle="Workout music playback controls"
             onClick={() => onNavigate('spotify')}
-          />
-          <ListRow
+          />}
+          {FEATURES.omdb && <ListRow
             icon={Clapperboard}
             iconColor="#F59E0B"
             title="OMDb API"
             subtitle="Watchlist title search & poster art"
             onClick={() => onNavigate('omdb')}
-          />
+          />}
           <ListRow
             icon={Building}
             iconColor="#9255D8"

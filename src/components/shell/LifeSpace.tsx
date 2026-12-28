@@ -90,6 +90,8 @@ export function LifeSpace({
 
   const currentModMeta = LIFE_MODULES.find((m) => m.id === activeModule);
 
+  if (LIFE_MODULES.length === 0) return null;
+
   return (
     <>
       <Screen

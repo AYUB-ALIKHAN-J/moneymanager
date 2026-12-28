@@ -83,6 +83,30 @@ class BudgetWidgetProvider : AppWidgetProvider() {
             }
         }
 
+        // Expenses are stored in SQLite by the web layer. Read the compact native
+        // summary instead of relying on a stale CapacitorStorage mirror.
+        val currentMonthPrefix = SimpleDateFormat("yyyy-MM", Locale.getDefault()).format(Date())
+        val widgetSummary = context.getSharedPreferences("BuxmanWidgetData", Context.MODE_PRIVATE)
+            .getString("summary", null)
+        if (widgetSummary != null) {
+            try {
+                val summary = JSONObject(widgetSummary)
+                currencySymbol = when (summary.optString("currency", "INR")) {
+                    "USD" -> "$"
+                    "EUR" -> "€"
+                    "GBP" -> "£"
+                    else -> "₹"
+                }
+                totalMonthSpend = if (summary.optString("month") == currentMonthPrefix) {
+                    summary.optDouble("monthlySpend", 0.0)
+                } else 0.0
+                totalMonthBudget = summary.optDouble("monthlyBudget", 0.0)
+                hasBudgetLimit = totalMonthBudget > 0
+            } catch (e: Exception) {
+                Log.e("BudgetWidget", "Error parsing native widget summary", e)
+            }
+        }
+
         // Bind spend text
         val formattedSpend = String.format(Locale.getDefault(), "%s%,.2f", currencySymbol, totalMonthSpend)
         views.setTextViewText(R.id.widget_total_spent, formattedSpend)

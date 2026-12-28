@@ -34,6 +34,7 @@ import {
 } from '@/lib/cross-module-nudges';
 import { ImageViewer } from '@/components/image-viewer';
 import { ContactlessExchangeModal } from '@/components/nfc/ContactlessExchangeModal';
+import { FEATURES } from '@/config/features';
 import { DiningEntryForm } from '@/components/food/DiningEntryForm';
 import { VehicleLogForm } from '@/components/vehicle-log-form';
 import {
@@ -345,9 +346,9 @@ export function ExpenseDetailView({
           )}
 
           {/* Cross-Module Personal OS Nudges */}
-          {(isDiningNudgeCandidate(expense) || isGarageFuelNudgeCandidate(expense)) && (
+          {((FEATURES.dining && isDiningNudgeCandidate(expense)) || (FEATURES.garage && isGarageFuelNudgeCandidate(expense))) && (
             <div className="space-y-2">
-              {isDiningNudgeCandidate(expense) && (
+              {FEATURES.dining && isDiningNudgeCandidate(expense) && (
                 <Card
                   interactive
                   padding="sm"
@@ -377,7 +378,7 @@ export function ExpenseDetailView({
                 </Card>
               )}
 
-              {isGarageFuelNudgeCandidate(expense) && (
+              {FEATURES.garage && isGarageFuelNudgeCandidate(expense) && (
                 <Card
                   interactive
                   padding="sm"
@@ -542,7 +543,7 @@ export function ExpenseDetailView({
               );
             }}
           />
-          <ListRow
+          {FEATURES.nfcContactlessExchange && <ListRow
             icon={Radio}
             iconColor="#479BCB"
             title="Beam via NFC / QR"
@@ -551,7 +552,7 @@ export function ExpenseDetailView({
               setMoreOpen(false);
               setIsNfcOpen(true);
             }}
-          />
+          />}
           <ListRow
             icon={Trash2}
             iconColor="#DC6666"
@@ -575,7 +576,7 @@ export function ExpenseDetailView({
         />
       )}
 
-      <ContactlessExchangeModal
+      {FEATURES.nfcContactlessExchange && <ContactlessExchangeModal
         isOpen={isNfcOpen}
         onClose={() => setIsNfcOpen(false)}
         initialPayload={{
@@ -583,7 +584,7 @@ export function ExpenseDetailView({
           expense,
         }}
         defaultMode="beam"
-      />
+      />}
 
       <DiningEntryForm
         open={diningNudgeOpen}

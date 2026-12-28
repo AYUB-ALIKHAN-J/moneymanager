@@ -32,6 +32,7 @@ import { SpotifySettingsModule } from './settings/SpotifySettingsModule';
 import { OmdbSettingsModule } from './settings/OmdbSettingsModule';
 import { Field } from './settings/Common';
 import { FullScreenSheet } from '@/components/ui/m';
+import { FEATURES } from '@/config/features';
 
 const TAB_TITLES: Record<SettingsTab, string> = {
   overview: 'You',
@@ -56,6 +57,11 @@ interface SettingsPageProps {
 
 export function SettingsPage({ theme, onThemeToggle }: SettingsPageProps) {
   const [activeTab, setActiveTab] = useState<SettingsTab>('overview');
+  const navigateSettings = (tab: SettingsTab) => {
+    if (tab === 'spotify' && !FEATURES.spotify) return;
+    if (tab === 'omdb' && !FEATURES.omdb) return;
+    setActiveTab(tab);
+  };
   const [settings, setSettings] = useState<AppSettings>(settingsService.get());
   const [categories, setCategories] = useState<CategoryDefinition[]>(categoryService.getAll());
   const [newBudget, setNewBudget] = useState<Partial<BudgetGoal>>({ period: 'monthly' });
@@ -179,9 +185,9 @@ export function SettingsPage({ theme, onThemeToggle }: SettingsPageProps) {
       case 'profile':
         return <ProfileModule settings={settings} updateSettings={updateSettings} onBack={() => setActiveTab('overview')} />;
       case 'spotify':
-        return <SpotifySettingsModule onBack={() => setActiveTab('overview')} />;
+        return FEATURES.spotify ? <SpotifySettingsModule onBack={() => setActiveTab('overview')} /> : <OverviewModule onNavigate={navigateSettings} />;
       case 'omdb':
-        return <OmdbSettingsModule onBack={() => setActiveTab('overview')} />;
+        return FEATURES.omdb ? <OmdbSettingsModule onBack={() => setActiveTab('overview')} /> : <OverviewModule onNavigate={navigateSettings} />;
       case 'organization':
         return <OrganizationModule settings={settings} updateSettings={updateSettings} onBack={() => setActiveTab('overview')} />;
       case 'smart':
@@ -212,14 +218,14 @@ export function SettingsPage({ theme, onThemeToggle }: SettingsPageProps) {
           />
         );
       default:
-        return <OverviewModule onNavigate={setActiveTab} />;
+        return <OverviewModule onNavigate={navigateSettings} />;
     }
   };
 
   return (
     <>
       <div className="pb-6">
-        <OverviewModule onNavigate={setActiveTab} />
+        <OverviewModule onNavigate={navigateSettings} />
       </div>
 
       <FullScreenSheet

@@ -6,6 +6,7 @@ import { ALL_FAB_ACTIONS } from '@/components/floating-add-menu';
 import { cn } from '@/lib/utils';
 import { haptics } from '@/lib/haptics';
 import { toast } from '@/lib/toast';
+import { isFabActionEnabled } from '@/config/features';
 
 interface NavigationSettingsModuleProps {
   onBack: () => void;
@@ -58,7 +59,7 @@ export function NavigationSettingsModule({ onBack }: NavigationSettingsModulePro
         </div>
 
         <div className="grid grid-cols-1 gap-2.5 pt-1">
-          {ALL_FAB_ACTIONS.map((action) => {
+          {ALL_FAB_ACTIONS.filter((action) => isFabActionEnabled(action.id)).map((action) => {
             const Icon = action.icon;
             const isChecked = enabledFabActions.includes(action.id);
             return (

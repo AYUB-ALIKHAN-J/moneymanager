@@ -113,12 +113,13 @@ export const walletService = {
     try { return JSON.parse(localStorage.getItem(KEYS.wallet) || '[]'); } 
     catch { return []; }
   },
-  async addReceipt(imageUri: string, ocrText?: string): Promise<boolean> {
+  async addReceipt(imageUri: string, ocrText?: string, source: import('@/types/expense').TransactionSource = 'manual'): Promise<boolean> {
     if (!imageUri) return false;
     const r: ReceiptDraft = {
       id: crypto.randomUUID(),
       imageUri,
       ...(ocrText ? { ocrText } : {}),
+      source,
       createdAt: new Date().toISOString(),
     };
     const all = this.getReceipts();

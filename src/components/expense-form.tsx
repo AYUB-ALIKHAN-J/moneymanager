@@ -29,6 +29,7 @@ import { Textarea } from '@/components/ui/textarea';
 import { Switch } from '@/components/ui/switch';
 
 import { Expense, ExpenseCategory, ExpenseStatus } from '@/types/expense';
+import { ReceiptDraft } from '@/types/modules';
 import { categoryService, iconMap } from '@/lib/category-service';
 import { storageService } from '@/lib/storage';
 import { vendorService } from '@/lib/recurring';
@@ -46,6 +47,9 @@ import { SplitBillSection } from './split/SplitBillSection';
 import { scheduleSplitReminders } from '@/lib/split-reminders';
 import { ocrService } from '@/lib/ocr-service';
 import { mediaStorage } from '@/lib/media-storage';
+import { walletService } from '@/lib/modules-storage';
+import { FEATURES } from '@/config/features';
+import { ReceiptPrivacyEditor } from '@/components/ReceiptPrivacyEditor';
 import { compressImageDataUrl } from '@/lib/image-utils';
 import {
   FullScreenSheet,
@@ -135,6 +139,10 @@ export function ExpenseForm({
   const [receiptPreview, setReceiptPreview] = useState<string | null>(
     initialData?.receiptImage || null
   );
+  const [pendingReceiptDataUrl, setPendingReceiptDataUrl] = useState<string | null>(null);
+  const [receiptPrivacyOpen, setReceiptPrivacyOpen] = useState(false);
+  const [attachReceiptOpen, setAttachReceiptOpen] = useState(false);
+  const [walletReceipts, setWalletReceipts] = useState<ReceiptDraft[]>([]);
   const [isScanningOcr, setIsScanningOcr] = useState(false);
   const [tags, setTags] = useState<string[]>(initialData?.tags || []);
   const [tagInput, setTagInput] = useState('');
@@ -213,6 +221,8 @@ export function ExpenseForm({
     if (initialData && isOpen) {
       setAmountStr(String(initialData.amount || 0));
       setReceiptPreview(initialData.receiptImage || null);
+      setPendingReceiptDataUrl(null);
+      setReceiptPrivacyOpen(false);
       setTags(initialData.tags || []);
       setSplit(initialData.split);
       setPaidBy(initialData.paidBy);
@@ -324,29 +334,57 @@ export function ExpenseForm({
     const reader = new FileReader();
     reader.onload = async (ev) => {
       const dataUrl = ev.target?.result as string;
-      const compressed = await compressImageDataUrl(dataUrl);
-      const savedRef = await mediaStorage.saveImage('receipt_' + Date.now(), compressed);
-      setReceiptPreview(savedRef);
-      setIsScanningOcr(true);
-      try {
-        const parsed = await ocrService.scanReceipt(dataUrl);
-        if (parsed.amount && (!amount || amount <= 0)) {
-          handleAmountStrChange(String(parsed.amount));
-        }
-        if (parsed.vendor && !vendor) {
-          setValue('vendor', parsed.vendor, { shouldValidate: true });
-        }
-        if (parsed.category && !manualCategorySet) {
-          setValue('category', parsed.category, { shouldValidate: true });
-        }
-        toast.success('Receipt scanned');
-      } catch {
-        // OCR optional; preview is still attached
-      } finally {
-        setIsScanningOcr(false);
-      }
+      const compressed = await compressImageDataUrl(dataUrl, 1200, 0.78);
+      setPendingReceiptDataUrl(compressed);
+      setReceiptPreview(compressed);
+      setReceiptPrivacyOpen(true);
     };
     reader.readAsDataURL(file);
+  };
+
+  const acceptPendingReceipt = async (scanOffline: boolean) => {
+    if (!pendingReceiptDataUrl) return;
+    const imageDataUrl = pendingReceiptDataUrl;
+    setIsScanningOcr(scanOffline);
+    try {
+      const savedRef = await mediaStorage.saveImage('receipt_' + Date.now(), imageDataUrl);
+      setReceiptPreview(savedRef);
+      setPendingReceiptDataUrl(null);
+      if (scanOffline) {
+        try {
+          const parsed = await ocrService.scanReceipt(imageDataUrl);
+          if (parsed.amount && (!amount || amount <= 0)) handleAmountStrChange(String(parsed.amount));
+          if (parsed.vendor && !vendor) setValue('vendor', parsed.vendor, { shouldValidate: true });
+          if (parsed.category && !manualCategorySet) setValue('category', parsed.category, { shouldValidate: true });
+          toast.success('Receipt attached and scanned offline');
+        } catch {
+          toast.info('Receipt attached; enter details manually');
+        }
+      } else {
+        toast.success('Receipt attached for manual entry');
+      }
+    } catch {
+      toast.error('Could not save receipt on this device');
+    } finally {
+      setIsScanningOcr(false);
+    }
+  };
+
+  const openWalletReceipts = () => {
+    setWalletReceipts(walletService.getReceipts());
+    setAttachReceiptOpen(true);
+  };
+
+  const attachWalletReceipt = async (receipt: ReceiptDraft) => {
+    setReceiptPreview(receipt.imageUri);
+    setPendingReceiptDataUrl(null);
+    setAttachReceiptOpen(false);
+    if (receipt.ocrText) {
+      const parsed = ocrService.parseRawText(receipt.ocrText);
+      if (parsed.amount && (!amount || amount <= 0)) handleAmountStrChange(String(parsed.amount));
+      if (parsed.vendor && !vendor) setValue('vendor', parsed.vendor, { shouldValidate: true });
+      if (parsed.category && !manualCategorySet) setValue('category', parsed.category, { shouldValidate: true });
+    }
   };
 
   const handleAddCustomCategory = () => {
@@ -516,6 +554,7 @@ export function ExpenseForm({
               />
             </label>
           </div>
+
         }
         footer={
           <div className="space-y-3">
@@ -738,7 +777,7 @@ export function ExpenseForm({
               </Card>
 
               {/* Trip Picker */}
-              {trips.length > 0 && (
+              {FEATURES.trips && trips.length > 0 && (
                 <div className="space-y-1.5">
                   <span className="type-label text-muted-foreground px-1">Trip</span>
                   <ChipRow
@@ -770,7 +809,10 @@ export function ExpenseForm({
                     <button
                       type="button"
                       aria-label="Remove receipt"
-                      onClick={() => setReceiptPreview(null)}
+                      onClick={() => {
+                        setReceiptPreview(null);
+                        setPendingReceiptDataUrl(null);
+                      }}
                       className="absolute top-3 right-3 h-11 w-11 rounded-full bg-destructive text-white flex items-center justify-center shadow-md active:scale-95 transition-transform"
                     >
                       <X className="h-5 w-5" />
@@ -779,7 +821,7 @@ export function ExpenseForm({
                 ) : (
                   <label className="min-h-[56px] rounded-input bg-surface-2 flex items-center justify-center gap-2 type-label font-medium text-muted-foreground cursor-pointer">
                     <Upload className="h-4 w-4" />
-                    <span>Upload receipt image (OCR auto-fill)</span>
+                    <span>Capture or upload receipt</span>
                     <input
                       type="file"
                       accept="image/*"
@@ -791,7 +833,69 @@ export function ExpenseForm({
                     />
                   </label>
                 )}
+                {pendingReceiptDataUrl && (
+                  <div className="space-y-2 rounded-card border border-primary/20 bg-primary/5 p-3">
+                    <p className="type-micro text-foreground">Review the crop and check for card or account details before saving. Receipt images stay on this device.</p>
+                    <div className="grid grid-cols-2 gap-2">
+                      <button type="button" onClick={() => void acceptPendingReceipt(false)} className="min-h-[44px] rounded-tile bg-surface-2 text-foreground type-label font-medium">Attach manually</button>
+                      <button type="button" onClick={() => void acceptPendingReceipt(true)} className="min-h-[44px] rounded-tile bg-primary text-primary-foreground type-label font-semibold">Attach &amp; scan</button>
+                    </div>
+                  </div>
+                )}
+                <button type="button" onClick={openWalletReceipts} className="w-full min-h-[44px] rounded-tile bg-surface-2 text-foreground type-label font-medium inline-flex items-center justify-center gap-2">
+                  <Receipt className="h-4 w-4" />
+                  Attach an existing wallet receipt
+                </button>
               </div>
+
+              <Sheet
+                open={attachReceiptOpen}
+                onOpenChange={setAttachReceiptOpen}
+                title="Attach from wallet"
+                subtitle="Choose a locally stored receipt. It remains in your wallet after attaching."
+              >
+                {walletReceipts.length === 0 ? (
+                  <p className="type-label text-muted-foreground py-6 text-center">No saved wallet receipts yet.</p>
+                ) : (
+                  <div className="grid grid-cols-2 gap-3 pb-3">
+                    {walletReceipts.map((receipt) => (
+                      <button key={receipt.id} type="button" onClick={() => void attachWalletReceipt(receipt)} className="overflow-hidden rounded-card border border-border bg-surface-2 text-left">
+                        <MediaImage src={receipt.imageUri} alt="Saved receipt" className="h-36 w-full object-cover" />
+                        <span className="block px-2 py-1.5 type-micro text-foreground">{format(new Date(receipt.createdAt), 'MMM d, yyyy')}</span>
+                      </button>
+                    ))}
+                  </div>
+                )}
+              </Sheet>
+
+              <Sheet
+                open={receiptPrivacyOpen && !!pendingReceiptDataUrl}
+                onOpenChange={(open) => {
+                  setReceiptPrivacyOpen(open);
+                  if (!open && pendingReceiptDataUrl) {
+                    setPendingReceiptDataUrl(null);
+                    setReceiptPreview(null);
+                  }
+                }}
+                title="Receipt privacy review"
+                subtitle="Blur sensitive details before attaching, or continue without redaction."
+              >
+                {pendingReceiptDataUrl && (
+                  <ReceiptPrivacyEditor
+                    imageDataUrl={pendingReceiptDataUrl}
+                    onApply={(imageDataUrl) => {
+                      setPendingReceiptDataUrl(imageDataUrl);
+                      setReceiptPreview(imageDataUrl);
+                      setReceiptPrivacyOpen(false);
+                    }}
+                    onCancel={() => {
+                      setReceiptPrivacyOpen(false);
+                      setPendingReceiptDataUrl(null);
+                      setReceiptPreview(null);
+                    }}
+                  />
+                )}
+              </Sheet>
 
               {/* Tags + Project */}
               <div className="grid grid-cols-1 sm:grid-cols-2 gap-3">

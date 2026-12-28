@@ -61,7 +61,7 @@ export function compressImageDataUrl(
 
         ctx.drawImage(img, 0, 0, width, height);
         const compressed = canvas.toDataURL('image/jpeg', quality);
-        resolve(compressed && compressed.length < dataUrl.length ? compressed : dataUrl);
+        resolve(compressed || dataUrl);
       } catch {
         resolve(dataUrl);
       }

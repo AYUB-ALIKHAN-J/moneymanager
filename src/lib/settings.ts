@@ -1,5 +1,7 @@
 import { AppSettings, BudgetGoal, HomeWidgetConfig } from '@/types/expense';
 import { storageEngine } from '@/lib/storage-engine';
+import { syncNativeWidgetSummary } from '@/lib/native-widget-summary';
+import { Expense } from '@/types/expense';
 
 const SETTINGS_KEY = 'reimburse_settings_v2';
 
@@ -111,14 +113,17 @@ export const settingsService = {
     if (typeof window !== 'undefined') {
       window.dispatchEvent(new CustomEvent('settings-updated'));
       
-      // Trigger native OS widgets redraw
-      import('@capacitor/core').then(({ Capacitor }) => {
-        if (Capacitor.isNativePlatform()) {
-          import('@/lib/financial-notifications').then(({ default: fn }) => {
-            fn.updateWidgets().catch(err => console.error('Failed updating widgets:', err));
-          });
-        }
-      });
+      let expenses: Expense[] = [];
+      try {
+        const raw = localStorage.getItem('reimburse_expenses_v2');
+        const parsed = raw ? JSON.parse(raw) : [];
+        if (Array.isArray(parsed)) expenses = parsed;
+      } catch {
+        // A settings save can still update the widgets with an empty spend total.
+      }
+      void syncNativeWidgetSummary(expenses, settings).catch((err) =>
+        console.error('Failed updating native money widgets:', err)
+      );
     }
   },
 

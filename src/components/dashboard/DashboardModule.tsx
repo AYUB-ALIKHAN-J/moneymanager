@@ -51,6 +51,7 @@ import { ExpenseDetailView } from '@/components/ExpenseDetailView';
 import { ExpenseForm } from '@/components/expense-form';
 import { MonthlyWrappedBanner } from '@/components/wrapped/MonthlyWrappedBanner';
 import { MonthlyWrappedModal } from '@/components/wrapped/MonthlyWrappedModal';
+import { FEATURES } from '@/config/features';
 import { MonthlySpendModule } from './MonthlySpendModule';
 import {
   HeroCard,
@@ -141,7 +142,7 @@ export function DashboardModule({
   const [isMonthlyOpen, setIsMonthlyOpen] = useState(false);
   const [refreshTick, setRefreshTick] = useState(0);
   const [wrappedBannerVisible, setWrappedBannerVisible] = useState(() =>
-    !wrappedService.isMonthDismissedOrViewed()
+    FEATURES.monthlyWrapped && !wrappedService.isMonthDismissedOrViewed()
   );
   const [accountBalances, setAccountBalances] = useState<AccountBalance[]>(() =>
     accountBalanceService.getAll()
@@ -221,7 +222,7 @@ export function DashboardModule({
   };
 
   useEffect(() => {
-    const syncWrapped = () => setWrappedBannerVisible(!wrappedService.isMonthDismissedOrViewed());
+    const syncWrapped = () => setWrappedBannerVisible(FEATURES.monthlyWrapped && !wrappedService.isMonthDismissedOrViewed());
     const syncBalances = () => setAccountBalances(accountBalanceService.getAll());
     const handleVisibility = () => {
       if (document.visibilityState === 'hidden') {
@@ -453,7 +454,7 @@ export function DashboardModule({
         </header>
 
         {homeWidgets
-          .filter((w) => w.visible)
+          .filter((w) => w.visible && (w.id !== 'life_glance' || FEATURES.garage || FEATURES.trips || FEATURES.dining || FEATURES.gym || FEATURES.media))
           .map((w) => {
             switch (w.id) {
               case 'hero':
@@ -822,15 +823,20 @@ export function DashboardModule({
                 );
 
               case 'life_glance':
+                if (!(FEATURES.garage || FEATURES.trips || FEATURES.dining || FEATURES.gym || FEATURES.media)) return null;
                 return (
         <section key="life_glance" className="space-y-3">
           <SectionHeader
             title="Life glance"
             actionLabel="Explore"
-            onAction={() => onNavigate('gym')}
+            onAction={() => onNavigate(FEATURES.gym ? 'gym' : FEATURES.garage ? 'vehicle' : FEATURES.trips ? 'trips' : FEATURES.dining ? 'food' : 'media')}
           />
           <div className="flex gap-3 overflow-x-auto snap-x snap-mandatory no-scrollbar -mx-5 px-5">
-            {lifeGlance.map((item) => {
+            {lifeGlance.filter((item) =>
+              item.id === 'gym' ? FEATURES.gym :
+              item.id === 'vehicle' ? FEATURES.garage :
+              item.id === 'media' ? FEATURES.media : FEATURES.dining
+            ).map((item) => {
               const Icon = item.icon;
               return (
                 <Card
@@ -873,7 +879,7 @@ export function DashboardModule({
           })}
 
         {/* 7. Monthly Wrapped Banner */}
-        {wrappedBannerVisible && (
+        {FEATURES.monthlyWrapped && wrappedBannerVisible && (
           <MonthlyWrappedBanner
             onOpenWrapped={() => setIsWrappedOpen(true)}
             onDismiss={() => setWrappedBannerVisible(false)}
@@ -890,10 +896,10 @@ export function DashboardModule({
         onSelectExpense={(exp) => setSelectedExpense(exp)}
       />
 
-      <MonthlyWrappedModal
+      {FEATURES.monthlyWrapped && <MonthlyWrappedModal
         isOpen={isWrappedOpen}
         onClose={() => setIsWrappedOpen(false)}
-      />
+      />}
 
       <ExpenseDetailView
         expense={selectedExpense}
@@ -1135,7 +1141,7 @@ export function DashboardModule({
         }
       >
         <div className="space-y-2 py-2">
-          {homeWidgets.map((w, idx) => {
+          {homeWidgets.filter((w) => w.id !== 'life_glance' || FEATURES.garage || FEATURES.trips || FEATURES.dining || FEATURES.gym || FEATURES.media).map((w, idx) => {
             const labels: Record<HomeWidgetId, { title: string; desc: string }> = {
               hero: { title: 'Monthly Spend Hero', desc: 'Total spend, sparkline & budget bar' },
               safe_to_spend: { title: 'Safe to Spend Forecast', desc: 'Daily allowance from income & bills' },

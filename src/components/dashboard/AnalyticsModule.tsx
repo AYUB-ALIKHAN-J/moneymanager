@@ -32,6 +32,7 @@ import { localIntelligence } from '@/lib/intelligence';
 import { haptics } from '@/lib/haptics';
 import { audio } from '@/lib/audio';
 import { MonthlyWrappedModal } from '@/components/wrapped/MonthlyWrappedModal';
+import { FEATURES } from '@/config/features';
 import {
   Card,
   StatTile,
@@ -187,7 +188,7 @@ export function AnalyticsModule({ expenses, onNavigate, onSelectCategory }: Anal
         </div>
 
         <div className="flex items-center gap-1.5">
-          <button
+          {FEATURES.monthlyWrapped && <button
             type="button"
             onClick={() => {
               haptics.medium();
@@ -198,7 +199,7 @@ export function AnalyticsModule({ expenses, onNavigate, onSelectCategory }: Anal
           >
             <Sparkles className="h-4 w-4" />
             <span>Wrapped</span>
-          </button>
+          </button>}
           <button
             type="button"
             onClick={() => {
@@ -248,7 +249,7 @@ export function AnalyticsModule({ expenses, onNavigate, onSelectCategory }: Anal
       </Card>
 
       {/* Category Comparison Horizontal Bars */}
-      <Card className="space-y-4">
+      {FEATURES.complexCharts.categoryMonthMatrix && <Card className="space-y-4">
         <SectionHeader title="Category comparison" />
         {categoryBars.length === 0 ? (
           <p className="type-label text-muted-foreground">No expenses in this period.</p>
@@ -287,30 +288,30 @@ export function AnalyticsModule({ expenses, onNavigate, onSelectCategory }: Anal
           </div>
         )}
         <p className="type-label text-muted-foreground pt-1">{topCatInsight}</p>
-      </Card>
+      </Card>}
 
       {/* Monthly Comparison Bar Chart */}
-      <Card className="space-y-3">
+      {FEATURES.complexCharts.monthlyBarChart && <Card className="space-y-3">
         <SectionHeader title="Monthly overview" />
         <MonthlyBarChart expenses={debitExpenses} />
         <p className="type-label text-muted-foreground pt-1">
           Tap any bar to inspect monthly totals.
         </p>
-      </Card>
+      </Card>}
 
       {/* Weekly Activity Heatmap */}
-      <Card className="space-y-3">
+      {FEATURES.complexCharts.weeklyHeatmap && <Card className="space-y-3">
         <SectionHeader title="Weekly cadence" />
         <WeeklyHeatmap expenses={filtered} />
         <p className="type-label text-muted-foreground pt-1">
           Shows which days of the week carry the highest spend.
         </p>
-      </Card>
+      </Card>}
 
-      <MonthlyWrappedModal
+      {FEATURES.monthlyWrapped && <MonthlyWrappedModal
         isOpen={isWrappedOpen}
         onClose={() => setIsWrappedOpen(false)}
-      />
+      />}
     </div>
   );
 }

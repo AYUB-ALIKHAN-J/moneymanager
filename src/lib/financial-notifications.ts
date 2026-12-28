@@ -26,7 +26,7 @@ export interface FinancialNotificationPlugin {
   flushPendingQueue(): Promise<void>;
   requestIgnoreBatteryOptimizations(): Promise<void>;
   isIgnoringBatteryOptimizations(): Promise<{ isIgnoring: boolean }>;
-  updateWidgets(): Promise<void>;
+  updateWidgets(options?: { summary?: string }): Promise<void>;
   scheduleReminder(options: { id: string; title: string; body: string; delaySeconds: number }): Promise<void>;
   cancelReminder(options: { id: string }): Promise<void>;
   setPrivacyScreen(options: { enabled: boolean }): Promise<void>;

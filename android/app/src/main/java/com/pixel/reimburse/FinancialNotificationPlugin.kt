@@ -286,7 +286,7 @@ class FinancialNotificationPlugin : Plugin() {
                 try {
                     val bitmap = decodeScaledBitmapFromStream(
                         { context.contentResolver.openInputStream(pageUri) },
-                        1400
+                        1200
                     )
                     if (bitmap == null) {
                         call.reject("Failed to decode scanned image")
@@ -782,6 +782,12 @@ class FinancialNotificationPlugin : Plugin() {
     @PluginMethod
     fun updateWidgets(call: PluginCall) {
         try {
+            call.getString("summary")?.let { summary ->
+                context.getSharedPreferences("BuxmanWidgetData", Context.MODE_PRIVATE)
+                    .edit()
+                    .putString("summary", summary)
+                    .apply()
+            }
             val appWidgetManager = android.appwidget.AppWidgetManager.getInstance(context)
             
             // Trigger Budget Widget update
@@ -803,6 +809,16 @@ class FinancialNotificationPlugin : Plugin() {
             )
             actionsWidgetIntent.putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, actionsWidgetIds)
             context.sendBroadcast(actionsWidgetIntent)
+
+            // Keep the one-tap expense widget in sync with the money summary too.
+            val quickAddIntent = Intent(context, com.pixel.reimburse.widgets.QuickAddExpenseWidgetProvider::class.java).apply {
+                action = android.appwidget.AppWidgetManager.ACTION_APPWIDGET_UPDATE
+            }
+            val quickAddWidgetIds = appWidgetManager.getAppWidgetIds(
+                android.content.ComponentName(context, com.pixel.reimburse.widgets.QuickAddExpenseWidgetProvider::class.java)
+            )
+            quickAddIntent.putExtra(android.appwidget.AppWidgetManager.EXTRA_APPWIDGET_IDS, quickAddWidgetIds)
+            context.sendBroadcast(quickAddIntent)
 
             Log.d("FinancialNotification", "Successfully sent update broadcast to widgets.")
             call.resolve()
