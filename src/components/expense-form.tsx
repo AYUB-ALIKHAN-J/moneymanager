@@ -141,6 +141,7 @@ export function ExpenseForm({
   );
   const [pendingReceiptDataUrl, setPendingReceiptDataUrl] = useState<string | null>(null);
   const [receiptPrivacyOpen, setReceiptPrivacyOpen] = useState(false);
+  const [ocrPaymentMeta, setOcrPaymentMeta] = useState<{ refId?: string; txnDate?: string; direction?: 'debit' | 'credit' } | null>(null);
   const [attachReceiptOpen, setAttachReceiptOpen] = useState(false);
   const [walletReceipts, setWalletReceipts] = useState<ReceiptDraft[]>([]);
   const [isScanningOcr, setIsScanningOcr] = useState(false);
@@ -219,6 +220,7 @@ export function ExpenseForm({
   // Re-sync when initialData changes
   useEffect(() => {
     if (initialData && isOpen) {
+      setOcrPaymentMeta(null);
       setAmountStr(String(initialData.amount || 0));
       setReceiptPreview(initialData.receiptImage || null);
       setPendingReceiptDataUrl(null);
@@ -239,6 +241,7 @@ export function ExpenseForm({
         type: initialData.type || 'debit',
       });
     } else if (!initialData && isOpen) {
+      setOcrPaymentMeta(null);
       setValue('type', defaultType);
     }
   }, [initialData, isOpen, propTripId, reset, defaultType, setValue]);
@@ -356,6 +359,10 @@ export function ExpenseForm({
           if (parsed.amount && (!amount || amount <= 0)) handleAmountStrChange(String(parsed.amount));
           if (parsed.vendor && !vendor) setValue('vendor', parsed.vendor, { shouldValidate: true });
           if (parsed.category && !manualCategorySet) setValue('category', parsed.category, { shouldValidate: true });
+          if (parsed.date) setValue('date', parsed.date, { shouldValidate: true });
+          if (parsed.direction === 'debit' || parsed.direction === 'credit') setValue('type', parsed.direction, { shouldValidate: true });
+          if (parsed.notes && !(watch('description') || '').trim()) setValue('description', parsed.notes, { shouldValidate: true });
+          setOcrPaymentMeta({ refId: parsed.refId || undefined, txnDate: parsed.date, direction: parsed.direction === 'unknown' ? undefined : parsed.direction });
           toast.success('Receipt attached and scanned offline');
         } catch {
           toast.info('Receipt attached; enter details manually');
@@ -384,6 +391,10 @@ export function ExpenseForm({
       if (parsed.amount && (!amount || amount <= 0)) handleAmountStrChange(String(parsed.amount));
       if (parsed.vendor && !vendor) setValue('vendor', parsed.vendor, { shouldValidate: true });
       if (parsed.category && !manualCategorySet) setValue('category', parsed.category, { shouldValidate: true });
+      if (parsed.date) setValue('date', parsed.date, { shouldValidate: true });
+      if (parsed.direction === 'debit' || parsed.direction === 'credit') setValue('type', parsed.direction, { shouldValidate: true });
+      if (parsed.notes && !(watch('description') || '').trim()) setValue('description', parsed.notes, { shouldValidate: true });
+      setOcrPaymentMeta({ refId: parsed.refId || undefined, txnDate: parsed.date, direction: parsed.direction === 'unknown' ? undefined : parsed.direction });
     }
   };
 
@@ -445,6 +456,8 @@ export function ExpenseForm({
         currency,
         type: data.type,
         source: initialData?.source ?? 'manual',
+        referenceId: initialData?.referenceId || ocrPaymentMeta?.refId,
+        txnDate: initialData?.txnDate || ocrPaymentMeta?.txnDate,
         receiptImage: receiptPreview || initialData?.receiptImage,
         isReimbursement: data.isReimbursement,
         tags,
@@ -471,6 +484,7 @@ export function ExpenseForm({
       if (!isEdit) {
         setAmountStr('0');
         setReceiptPreview(null);
+        setOcrPaymentMeta(null);
         setTags([]);
         setPaidBy(undefined);
         setSplit(undefined);

@@ -72,7 +72,8 @@ object TransactionDetector {
         Log.i(TAG, "SUCCESSFUL CAPTURE [$source]: Amount=${parsedInfo.amount}, Merchant=${parsedInfo.merchant}, Score=${parsedInfo.confidenceScore}")
 
         // Alert the Capacitor Bridge (for the app UI)
-        FinancialNotificationPlugin.onTransactionCaptured(context, parsedInfo)
+        val overlayExpected = accepted && (source.startsWith("Simulated") || Settings.canDrawOverlays(context))
+        FinancialNotificationPlugin.onTransactionCaptured(context, parsedInfo, overlayExpected)
 
         // Show standard notification alert
         try {
@@ -104,6 +105,10 @@ object TransactionDetector {
                 putExtra("merchant", info.merchant)
                 putExtra("appName", info.sourceApp)
                 putExtra("rawText", info.rawText)
+                putExtra("reference", info.referenceNumber ?: "")
+                putExtra("timestamp", info.timestamp)
+                putExtra("captureAmount", info.amount)
+                putExtra("captureSource", info.extractionSource)
                 putExtra("type", info.type)
                 putExtra("confidenceScore", info.confidenceScore)
                 putExtra("account", info.account ?: "")

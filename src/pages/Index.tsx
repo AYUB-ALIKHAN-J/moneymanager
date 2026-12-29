@@ -10,8 +10,8 @@ import { useTransactionStore } from '@/lib/useTransactionStore';
 import { storageService } from '@/lib/storage';
 import { settingsService } from '@/lib/settings';
 import { haptics } from '@/lib/haptics';
-import { smsParser } from '@/lib/sms-parser';
 import { nlpEngine } from '@/lib/nlp-engine';
+import { findDuplicatePayment, parsePaymentText } from '@/lib/payment-text-parser';
 import { ocrService } from '@/lib/ocr-service';
 import { mediaStorage } from '@/lib/media-storage';
 import { localIntelligence } from '@/lib/intelligence';
@@ -199,41 +199,6 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       setIsAskBuxOpen(true);
       haptics.selection();
     };
-    const warnIfShareDuplicate = (amount: number, sharedText = '', vendor = '') => {
-      if (amount <= 0) return false;
-      const parsedReference = sharedText.match(/\b(?:utr|upi\s*ref(?:erence)?|ref(?:erence)?(?:\s*(?:no|#))?|transaction\s*(?:id|ref))\s*[:.#-]?\s*([A-Z0-9-]{6,})/i)?.[1]?.toLowerCase();
-      const now = Date.now();
-      const normalizedVendor = vendor.trim().toLowerCase();
-      const duplicateInExpenses = storageService.getExpenses().some((expense) => {
-        const referenceMatch = parsedReference && `${expense.description} ${expense.vendor}`.toLowerCase().includes(parsedReference);
-        const createdAt = expense.createdAt ? new Date(expense.createdAt).getTime() : NaN;
-        const sameVendor = normalizedVendor && expense.vendor.trim().toLowerCase() === normalizedVendor;
-        const withinWindow = Number.isFinite(createdAt) && Math.abs(createdAt - now) <= 5 * 60_000;
-        return (Boolean(referenceMatch) && withinWindow) || (
-          sameVendor && Math.abs(expense.amount - amount) <= 1 &&
-          withinWindow
-        );
-      });
-      const duplicateInQueue = useTransactionStore.getState().transactions.some((transaction) => {
-        const referenceMatch = parsedReference && (
-          transaction.reference?.toLowerCase() === parsedReference ||
-          transaction.rawText.toLowerCase().includes(parsedReference)
-        );
-        const sameVendor = normalizedVendor && transaction.merchant.trim().toLowerCase() === normalizedVendor;
-        const withinWindow = Math.abs(transaction.timestamp - now) <= 5 * 60_000;
-        return (Boolean(referenceMatch) && withinWindow) || (
-          sameVendor && Math.abs(transaction.amount - amount) <= 1 &&
-          withinWindow
-        );
-      });
-      const duplicate = Boolean(duplicateInExpenses || duplicateInQueue);
-      if (duplicate) {
-        toast.warning('Possible duplicate transaction', {
-          description: 'A matching amount, merchant and time or payment reference is already recorded or queued.',
-        });
-      }
-      return duplicate;
-    };
     const handleShareIntent = async (e: Event) => {
       const detail = (e as CustomEvent).detail as { shareId?: string; type?: 'text' | 'image'; text?: string; dataUrl?: string } | undefined;
       if (!detail) return;
@@ -247,21 +212,37 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
       const today = new Date().toISOString().split('T')[0];
 
       const sharedText = detail.type === 'text' ? detail.text || '' : '';
-      const parsedSms = sharedText ? smsParser.parse(sharedText) : null;
-      const parsedNlp = sharedText && !parsedSms ? nlpEngine.parse(sharedText) : null;
-      const parsedAmount = parsedSms?.amount || parsedNlp?.amount || 0;
-      const parsedVendor = parsedSms?.vendor || parsedNlp?.vendor || '';
-      const shareDuplicate = warnIfShareDuplicate(parsedAmount, sharedText, parsedVendor);
+      const payment = sharedText ? parsePaymentText(sharedText, { source: 'share_text' }) : null;
+      const parsedNlp = sharedText ? nlpEngine.parse(sharedText) : null;
+      const parsedAmount = payment?.amount ?? parsedNlp?.amount ?? 0;
+      const parsedVendor = payment?.merchant || parsedNlp?.vendor || '';
+      const parsedDate = payment?.txnDate || parsedNlp?.date || today;
+      const parsedDirection = payment?.direction === 'credit' ? 'credit' : 'debit';
+      const shareDuplicate = Boolean(sharedText && findDuplicatePayment({
+        ...(payment || parsePaymentText('')),
+        amount: parsedAmount,
+        merchant: parsedVendor,
+        direction: payment?.direction === 'credit' ? 'credit' : payment?.direction === 'debit' ? 'debit' : 'unknown',
+        refId: payment?.refId || null,
+        txnDate: payment?.txnDate || null,
+        timestamp: Date.now(),
+        rawText: sharedText,
+      }, storageService.getExpenses(), useTransactionStore.getState().transactions));
 
       if (detail.type === 'text' && detail.text) {
-        const sms = parsedSms;
-        const nlp = parsedNlp;
-        const amount = sms?.amount || nlp?.amount || 0;
-        const vendor = sms?.vendor || nlp?.vendor || '';
-        const date = sms?.date || nlp?.date || today;
+        const amount = parsedAmount;
+        const vendor = parsedVendor;
+        const date = parsedDate;
+        if (shareDuplicate) {
+          toast.warning('Possible duplicate transaction', {
+            description: 'A matching payment reference or amount, merchant and date is already recorded or queued.',
+          });
+          return;
+        }
         const category = localIntelligence.predictCategory(`${vendor} ${detail.text}`, amount);
-        const clearCapture = amount > 0 && Boolean(vendor.trim()) && !/^(unknown|unknown merchant)$/i.test(vendor.trim());
-        if (clearCapture && !shareDuplicate) {
+        const clearCapture = amount > 0 && Boolean(vendor.trim()) && payment!.confidence >= 75 &&
+          payment!.direction !== 'unknown' && !/^(unknown|unknown merchant)$/i.test(vendor.trim());
+        if (clearCapture) {
           const now = new Date().toISOString();
           const expense: Expense = {
             id: `SHARE_${Math.random().toString(36).slice(2, 11)}`,
@@ -273,8 +254,10 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
             status: 'approved',
             isReimbursement: false,
             currency: 'INR',
-            type: 'debit',
+            type: parsedDirection,
             source: 'share_text',
+            referenceId: payment?.refId || undefined,
+            txnDate: payment?.txnDate || undefined,
             createdAt: now,
             updatedAt: now,
           };
@@ -309,6 +292,9 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
           isReimbursement: false,
           currency: 'INR',
           source: 'share_text',
+          type: payment?.direction === 'credit' ? 'credit' : 'debit',
+          referenceId: payment?.refId || undefined,
+          txnDate: payment?.txnDate || undefined,
           createdAt: new Date().toISOString(),
           updatedAt: new Date().toISOString(),
         });
@@ -318,21 +304,57 @@ const Index = ({ splashActive = false }: { splashActive?: boolean }) => {
         const toastId = toast.loading('Scanning shared receipt...');
         try {
           const ocr = await ocrService.scanReceipt(detail.dataUrl);
-          warnIfShareDuplicate(ocr.amount || 0, '', ocr.vendor || '');
-          const storedRef = await mediaStorage.saveImage('receipt_' + Date.now(), detail.dataUrl);
+          const ocrDuplicate = findDuplicatePayment({
+            amount: ocr.amount ?? null,
+            merchant: ocr.vendor || '',
+            direction: ocr.direction || 'unknown',
+            refId: ocr.refId || null,
+            txnDate: ocr.date || null,
+            confidence: ocr.confidence || 0,
+            timestamp: Date.now(),
+            rawText: ocr.rawText,
+          }, storageService.getExpenses(), useTransactionStore.getState().transactions);
           toast.dismiss(toastId);
+          if (ocrDuplicate) {
+            toast.warning('Possible duplicate receipt', {
+              description: 'A matching payment is already recorded or queued.',
+            });
+            return;
+          }
+          const storedRef = await mediaStorage.saveImage('receipt_' + Date.now(), detail.dataUrl);
+          if (!ocr.amount || ocr.confidence < 75) {
+            useTransactionStore.getState().addTransaction({
+              amount: ocr.amount || 0,
+              merchant: ocr.vendor || 'Receipt to review',
+              type: ocr.direction === 'credit' ? 'credit' : 'debit',
+              appName: 'Receipt OCR',
+              timestamp: Date.now(),
+              rawText: ocr.rawText,
+              reference: ocr.refId || undefined,
+              txnDate: ocr.date,
+              confidence: ocr.confidence,
+              receiptImage: storedRef,
+              notes: ocr.notes || undefined,
+              source: 'share_image',
+            });
+            toast.info('Receipt needs a quick amount review');
+            return;
+          }
           setSharedDraftExpense({
             id: 'SHARE_' + Math.random().toString(36).substring(2, 10),
             amount: ocr.amount || 0,
             vendor: ocr.vendor || '',
             date: ocr.date || today,
             category: ocr.category || 'meals',
-            description: 'Shared receipt',
+            description: ocr.notes || 'Shared receipt',
             receiptImage: storedRef,
             status: 'pending',
             isReimbursement: false,
             currency: 'INR',
             source: 'share_image',
+            type: ocr.direction === 'credit' ? 'credit' : 'debit',
+            referenceId: ocr.reference || ocr.refId || undefined,
+            txnDate: ocr.date || undefined,
             createdAt: new Date().toISOString(),
             updatedAt: new Date().toISOString(),
           });

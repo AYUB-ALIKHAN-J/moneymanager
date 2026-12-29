@@ -118,7 +118,7 @@ class FinancialNotificationPlugin : Plugin() {
             }
         }
 
-        fun onTransactionCaptured(context: Context, info: ParsedTransactionInfo) {
+        fun onTransactionCaptured(context: Context, info: ParsedTransactionInfo, overlayExpected: Boolean = false) {
             val eventId = "TX_" + System.currentTimeMillis() + "_" + (1000..9999).random()
             val data = JSObject().apply {
                 put("eventId", eventId)
@@ -131,8 +131,9 @@ class FinancialNotificationPlugin : Plugin() {
                 put("type", info.type)
                 put("rawText", info.rawText)
                 put("timestamp", info.timestamp)
-                put("reference", info.transactionId)
+                put("reference", info.referenceNumber ?: "")
                 put("transactionId", info.transactionId)
+                put("overlayExpected", overlayExpected)
                 put("account", info.account ?: "")
                 put("bankName", info.bankName ?: "")
                 put("referenceNumber", info.referenceNumber ?: "")
@@ -208,7 +209,7 @@ class FinancialNotificationPlugin : Plugin() {
             addToDiagnostics(context, data)
         }
 
-        fun onOverlayAction(context: Context, action: String, amount: Double, merchant: String, category: String? = null, notes: String? = null, persistedNatively: Boolean = false, isReimbursement: Boolean = false) {
+        fun onOverlayAction(context: Context, action: String, amount: Double, merchant: String, category: String? = null, notes: String? = null, persistedNatively: Boolean = false, isReimbursement: Boolean = false, rawText: String = "", reference: String? = null, type: String? = null, timestamp: Long = System.currentTimeMillis(), source: String? = null, capturedAmount: Double = amount) {
             val eventId = "ACT_" + System.currentTimeMillis() + "_" + (1000..9999).random()
             val data = JSObject().apply {
                 put("eventId", eventId)
@@ -219,6 +220,12 @@ class FinancialNotificationPlugin : Plugin() {
                 put("notes", notes)
                 put("persistedNatively", persistedNatively)
                 put("isReimbursement", isReimbursement)
+                put("rawText", rawText)
+                put("reference", reference ?: "")
+                put("type", type ?: "debit")
+                put("timestamp", timestamp)
+                put("source", source ?: "notification")
+                put("capturedAmount", capturedAmount)
             }
             
             // Always save to persistent queue

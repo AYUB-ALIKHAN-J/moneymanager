@@ -28,6 +28,8 @@ export interface Expense {
   tripId?: string;
   type?: 'debit' | 'credit';
   source?: TransactionSource;
+  referenceId?: string;
+  txnDate?: string;
   createdAt: string;
   updatedAt: string;
 }

@@ -1,6 +1,7 @@
 import { create } from 'zustand';
 import { persist } from 'zustand/middleware';
 import type { TransactionSource } from '@/types/expense';
+import { findDuplicatePayment, type PaymentDirection } from './payment-text-parser';
 
 export interface Transaction {
   id: string;
@@ -11,10 +12,13 @@ export interface Transaction {
   timestamp: number;
   rawText: string;
   reference?: string;
+  txnDate?: string;
+  confidence?: number;
+  receiptImage?: string;
   source: TransactionSource;
   category?: string;
   notes?: string;
-  status: 'pending' | 'completed' | 'ignored';
+  status: 'pending' | 'overlay' | 'completed' | 'ignored';
 }
 
 const normalizeSource = (source: unknown): TransactionSource => {
@@ -29,7 +33,7 @@ const normalizeSource = (source: unknown): TransactionSource => {
 interface TransactionState {
   transactions: Transaction[];
   addTransaction: (
-    transaction: Omit<Transaction, 'id' | 'status' | 'source'> & { source?: TransactionSource }
+    transaction: Omit<Transaction, 'id' | 'status' | 'source'> & { source?: TransactionSource; status?: Transaction['status'] }
   ) => void;
   updateTransaction: (id: string, updates: Partial<Transaction>) => void;
   removeTransaction: (id: string) => void;
@@ -41,47 +45,43 @@ export const useTransactionStore = create<TransactionState>()(
     (set) => ({
       transactions: [],
       addTransaction: (tx) => set((state) => {
-        // 1. Deduplicate queued transactions only when reference or merchant/amount/time agree.
-        const isDuplicateInQueue = state.transactions.some(
-          (t) => {
-            const withinWindow = Math.abs(t.timestamp - tx.timestamp) <= 300_000;
-            const sameMerchant = t.merchant.trim().toLowerCase() === tx.merchant.trim().toLowerCase();
-            const reference = tx.reference?.trim().toLowerCase();
-            const sameReference = Boolean(reference) && t.reference?.trim().toLowerCase() === reference;
-            return withinWindow && (
-              (t.rawText && tx.rawText && t.rawText === tx.rawText) ||
-              sameReference ||
-              (sameMerchant && Math.abs(t.amount - tx.amount) <= 1)
-            );
-          }
-        );
-        if (isDuplicateInQueue) return state;
-
-        // 2. Deduplicate against already-saved expenses (e.g. persisted natively by Android Overlay)
+        // Apply the shared refId/amount/direction match and its merchant/date/time fallback.
         try {
           const rawExpenses = typeof localStorage !== 'undefined' ? localStorage.getItem('reimburse_expenses_v2') : null;
           if (rawExpenses) {
-            const saved = JSON.parse(rawExpenses) as Array<{ amount?: number; vendor?: string; createdAt?: string }>;
-            const alreadySavedNatively = saved.some((e) => {
-              if (typeof e.amount !== 'number' || Math.abs(e.amount - tx.amount) > 1) return false;
-              const createdMs = e.createdAt ? new Date(e.createdAt).getTime() : 0;
-              const sameMerchant = e.vendor?.trim().toLowerCase() === tx.merchant.trim().toLowerCase();
-              return Number.isFinite(createdMs) && createdMs > 0 && sameMerchant &&
-                Math.abs(tx.timestamp - createdMs) <= 300_000;
-            });
-            if (alreadySavedNatively) {
-              return state;
-            }
+            const saved = JSON.parse(rawExpenses) as Array<{ amount?: number; vendor?: string; createdAt?: string; type?: string; referenceId?: string; txnDate?: string; description?: string }>;
+            const candidate = {
+              amount: tx.amount,
+              merchant: tx.merchant,
+              direction: tx.type as PaymentDirection,
+              refId: tx.reference || null,
+              txnDate: tx.txnDate || null,
+              confidence: tx.confidence ?? 0,
+              timestamp: tx.timestamp,
+              rawText: tx.rawText,
+            };
+            if (findDuplicatePayment(candidate, saved, state.transactions)) return state;
           }
         } catch {
           // Ignore storage read errors
         }
 
+        if (findDuplicatePayment({
+          amount: tx.amount,
+          merchant: tx.merchant,
+          direction: tx.type as PaymentDirection,
+          refId: tx.reference || null,
+          txnDate: tx.txnDate || null,
+          confidence: tx.confidence ?? 0,
+          timestamp: tx.timestamp,
+          rawText: tx.rawText,
+        }, [], state.transactions)) return state;
+
         const newTx: Transaction = {
           ...tx,
           source: normalizeSource(tx.source),
           id: Math.random().toString(36).substring(2, 11),
-          status: 'pending'
+          status: tx.status || 'pending'
         };
 
         return {

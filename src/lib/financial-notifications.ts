@@ -58,6 +58,7 @@ export interface FinancialNotificationPlugin {
     timestamp: number;
     reference?: string;
     transactionId?: string;
+    overlayExpected?: boolean;
     normalizedText?: string;
     matchedKeywords?: string[];
     isPromotional?: boolean;
@@ -71,6 +72,11 @@ export interface FinancialNotificationPlugin {
     category?: string;
     notes?: string;
     type?: string;
+    rawText?: string;
+    reference?: string;
+    timestamp?: number;
+    capturedAmount?: number;
+    source?: string;
     persistedNatively?: boolean;
     isReimbursement?: boolean;
   }) => void): Promise<any>;

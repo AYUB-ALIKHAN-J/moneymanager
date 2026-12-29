@@ -1,5 +1,5 @@
-import { stripSmsNoiseFromVendor } from './vendor-utils';
 import { storageEngine } from './storage-engine';
+import { parsePaymentText } from './payment-text-parser';
 
 const CUSTOM_RULES_KEY = 'reimburse_custom_sms_rules_v1';
 
@@ -44,6 +44,9 @@ interface ParsedSMS {
   amount: number;
   vendor: string;
   date: string;
+  type: 'debit' | 'credit' | 'unknown';
+  reference?: string;
+  confidence: number;
 }
 
 export const smsParser = {
@@ -84,154 +87,17 @@ export const smsParser = {
     ];
     const hasActionVerb = actionVerbs.some(kw => lowerText.includes(kw));
     if (!hasActionVerb && !matchedCustomRule) return null;
-
-    // Strip available balance clauses and trailing security/alert footers
-    const cleanText = text
-      .replace(/\(?\s*(?:avl|avail|available|net|total|clear|updated)?\s*bal(?:ance)?:?\s*(?:₹|rs\.?|inr|re\.?|rupees?)?\s*[\d,]+\.?\d*\)?/gi, '')
-      .replace(/(?:if\s+not\s+(?:done|you|authorized|authorised).*$|call\s+\d+.*$|report\s+(?:to|at)\s+your\s+bank.*$|sms\s+block.*$|to\s+block\s+.*$)/gi, '')
-      .trim();
-
-    let amount = 0;
-    let vendor = '';
-
-    // Pattern A: "debited for payee SOMASUNDARAM B for Rs. 1200.00"
-    const payeeMatch = cleanText.match(/debited\s+for\s+payee\s*(.*?)\s*for\s+(?:rs\.?|inr|₹|re\.?)\s*([\d,]+\.?\d*)/i);
-    if (payeeMatch) {
-      vendor = payeeMatch[1].trim();
-      amount = parseFloat(payeeMatch[2].replace(/,/g, ''));
-    }
-
-    // Pattern B: "INR 354 debited from HDFC Bank A/c XX277034 on 07-NOV-25. For: DEBIT CARD ANNUAL FEE-Oct-2025"
-    if (!amount) {
-      const forMatch = cleanText.match(/(?:inr|rs\.?|₹|re\.?)\s*([\d,]+\.?\d*)\s*debited\s+from.*?for:\s*(.+)/i);
-      if (forMatch) {
-        amount = parseFloat(forMatch[1].replace(/,/g, ''));
-        vendor = forMatch[2].split(/\s+(?:on|ref|txn)/i)[0].trim();
-      }
-    }
-
-    // Pattern C: Standard amount extraction from cleanText
-    if (!amount) {
-      const amountMatch = cleanText.match(/(?:rs\.?|inr|amt|debited|purchased|spent|paid|sent|withdrawal|re\.?|₹)\s*(?:of)?\s*([\d,]+\.?\d*)/i) ||
-                          cleanText.match(/([\d,]+\.?\d*)\s*(?:rs\.?|inr|amt|debited|purchased|spent|paid|sent|withdrawal|re\.?|₹)/i);
-
-      if (amountMatch) {
-        const amountStr = amountMatch[1] || amountMatch[0].match(/[\d,]+\.?\d*/)?.[0];
-        if (amountStr) {
-          amount = parseFloat(amountStr.replace(/,/g, ''));
-        }
-      }
-    }
-
-    // Vendor / Payee / Merchant extraction if not yet found
-    if (amount && !vendor) {
-      // 1. POS / Spent at pattern
-      const spentAtMatch = cleanText.match(/(?:spent|purchased|paid)\s+(?:at|on|to)\s+([A-Z0-9\s.&\-_@]+?)(?=\s+(?:for\s+(?:rs\.?|inr|₹|re\.?)|on|from|via|using|ref|txn|a\/c|with|bal|\.|,|$))/i);
-      if (spentAtMatch && spentAtMatch[1]) {
-        vendor = cleanMerchantCandidate(spentAtMatch[1]);
-      }
-
-      // 2. Info POS / Info UPI pattern
-      if (!vendor) {
-        const infoMatch = cleanText.match(/info:\s*(?:pos|upi\/dr|upi)?\s*(?:\d+)?\s*([A-Z0-9\s.&\-_@]+?)(?=\s+(?:for\s+(?:rs\.?|inr|₹|re\.?)|on|via|ref|txn|a\/c|bal|\.|,|$))/i);
-        if (infoMatch && infoMatch[1]) {
-          vendor = cleanMerchantCandidate(infoMatch[1]);
-        }
-      }
-
-      // 3. Fallback regex matchers (never match "report to" or capture "FOR RS. x")
-      if (!vendor) {
-        const vendorMatch = cleanText.match(/(?:to\s+vpa|to\s+upi\s+id|to\s+upi|paid\s+to|sent\s+to|transfer\s+to|trf\s+to|towards|at|(?<!report\s)to)\s+([A-Z0-9\s.*\-_@]+?)(?=\s+(?:\(avl|\(bal|avl|bal:|call|ref|txn|on|via|using|upi:|a\/c|from|to|for\s+(?:rs\.?|inr|₹|re\.?)|for|if\s+not|-|\.|$))/i);
-        if (vendorMatch && vendorMatch[1]) {
-          vendor = cleanMerchantCandidate(vendorMatch[1]);
-        } else {
-          const upperMatch = cleanText.match(/(?:spent|paid|sent|(?<!report\s)to)\s+([A-Z][A-Z0-9\s._@]+?)(?=\s+(?:for\s+(?:rs\.?|inr|₹|re\.?)|on|via|ref|txn|bal|if\s+not|$)|$)/);
-          if (upperMatch && upperMatch[1]) {
-            vendor = cleanMerchantCandidate(upperMatch[1]);
-          }
-        }
-      }
-    }
-
-    if (!amount || isNaN(amount)) return null;
-
-    vendor = cleanMerchantCandidate(vendor);
-    if (!vendor) {
-      vendor = matchedCustomRule?.defaultVendor || 'Unknown Merchant';
-    }
-
-    // Extract date if present (e.g. 16-Aug-26, 01-MAY-26, 2026-05-08)
-    let dateStr = new Date().toISOString().split('T')[0];
-    const dateMatch = text.match(/(\d{1,2}[-/](?:\d{1,2}|[a-zA-Z]{3})[-/]\d{2,4})/);
-    if (dateMatch) {
-      try {
-        const parsedDate = new Date(dateMatch[1]);
-        if (!isNaN(parsedDate.getTime())) {
-          dateStr = parsedDate.toISOString().split('T')[0];
-        }
-      } catch (e) {
-        // Fallback to today
-      }
-    }
+    const parsed = parsePaymentText(text, { source: 'sms' });
+    if (!parsed.amount) return null;
 
     return {
-      amount,
-      vendor: vendor.toUpperCase(),
-      date: dateStr
+      amount: parsed.amount,
+      vendor: (parsed.merchant || matchedCustomRule?.defaultVendor || 'Unknown Merchant').toUpperCase(),
+      date: parsed.txnDate || new Date().toISOString().split('T')[0],
+      type: parsed.direction,
+      reference: parsed.refId || undefined,
+      confidence: parsed.confidence,
     };
   }
 };
-
-function cleanMerchantCandidate(rawCandidate: string): string {
-  if (!rawCandidate) return '';
-  let result = stripSmsNoiseFromVendor(rawCandidate);
-  let lower = result.toLowerCase();
-
-  // Strip VPA/UPI prefixes
-  if (lower.startsWith('vpa ')) result = result.substring(4).trim();
-  else if (lower.startsWith('upi id ')) result = result.substring(7).trim();
-  lower = result.toLowerCase();
-
-  // If VPA handle like merchant@paytm
-  if (result.includes('@')) {
-    const parts = result.split('@');
-    const handle = parts[0].trim();
-    if (handle.length >= 2 && !handle.toLowerCase().includes('debited') && !handle.toLowerCase().includes('account')) {
-      const cleanHandle = handle.replace(/[._]/g, ' ').trim();
-      const invalidSet = ['JUST', 'NOW', 'FREE', 'PACK', 'RECHARGE', 'OFFER', 'PLAN', 'UNKNOWN', 'FOR', 'GET', 'UNKNOWN MERCHANT', 'PURCHASE', 'DEBITED', 'CREDITED', 'PAYMENT', 'INFO', 'TRANSFER', 'YOUR A/C', 'ACCOUNT', 'BANK'];
-      if (cleanHandle && !invalidSet.includes(cleanHandle.toUpperCase())) {
-        return result.toUpperCase();
-      }
-    }
-  }
-
-  // Clean trailing noise
-  result = result.replace(/(?:\s*\b(?:ref|txn|id|no|num|on|via|using|bal|avl|avail|bal:)\b.*$)/i, '').trim();
-  result = result.replace(/[.*#_-]+$/, '').trim();
-  lower = result.toLowerCase();
-
-  const invalidSentenceKeywords = [
-    'debited', 'credited', 'deducted', 'deduction', 'account', 'a/c', 'acct', 'balance', 
-    'available', 'avl bal', 'ref no', 'txn id', 'purchase of', 'payment made', 'your a/c',
-    'bank a/c', 'transferred', 'withdrawn', 'credited to', 'debited for',
-    'your bank', 'immediately', 'if not', 'not done', 'report', 'helpline',
-    'customer care', 'toll free', 'block card', 'fraud', 'unauthorized', 'unauthorised',
-    'sms block', 'iob'
-  ];
-  if (invalidSentenceKeywords.some(kw => lower.includes(kw))) {
-    return '';
-  }
-
-  const invalidMerchants = ['JUST', 'NOW', 'FREE', 'PACK', 'RECHARGE', 'OFFER', 'PLAN', 'UNKNOWN', 'FOR', 'GET', 'UNKNOWN MERCHANT', 'PURCHASE', 'DEBITED', 'CREDITED', 'PAYMENT', 'INFO', 'TRANSFER', 'YOUR A/C', 'ACCOUNT', 'BANK'];
-  const upper = result.toUpperCase();
-  if (invalidMerchants.includes(upper)) {
-    return '';
-  }
-
-  if (result.length >= 2 && result.length <= 35) {
-    return upper;
-  }
-
-  return '';
-}
 

@@ -3,11 +3,17 @@ import FinancialNotification from './financial-notifications';
 import { localIntelligence } from './intelligence';
 import { mediaStorage } from './media-storage';
 import { format } from 'date-fns';
+import { parsePaymentText, type PaymentDirection } from './payment-text-parser';
 
 export interface ParsedOCRData {
   vendor?: string;
   amount?: number;
   date?: string;
+  direction?: PaymentDirection;
+  refId?: string;
+  reference?: string;
+  notes?: string;
+  confidence?: number;
   category?: string;
   taxAmount?: number;
   rawText: string;
@@ -66,9 +72,7 @@ export const ocrService = {
       return null;
     } catch (err: unknown) {
       const msg = String((err as { message?: unknown })?.message || err || '').toLowerCase();
-      if (msg.includes('cancel')) {
-        return { dataUrl: '', text: '', cancelled: true };
-      }
+      if (msg.includes('cancel')) return { dataUrl: '', text: '', cancelled: true };
       return null;
     }
   },
@@ -99,32 +103,23 @@ export const ocrService = {
     }
 
     const resolvedImage = await mediaStorage.resolveImageAsDataUrl(imageOrRef);
-    if (!resolvedImage) {
-      throw new Error('Could not load receipt image for OCR');
-    }
+    if (!resolvedImage) throw new Error('Could not load receipt image for OCR');
 
     let worker: any = null;
     try {
       if (onStatus) onStatus('Initializing local Wasm worker...', 0.15);
       const { createWorker } = await import('tesseract.js');
-      
-      // Initialize Tesseract.js worker using modern v5 syntax:
-      // createWorker(language, oem, options)
       worker = await createWorker('eng', 1, {
         logger: (m) => {
-          if (m && m.status === 'recognizing' && onStatus) {
-            const pct = Math.floor(m.progress * 100);
-            onStatus(`Reading text... ${pct}%`, 0.3 + m.progress * 0.6);
+          if (m?.status === 'recognizing' && onStatus) {
+            onStatus(`Reading text... ${Math.floor(m.progress * 100)}%`, 0.3 + m.progress * 0.6);
           }
-        }
+        },
       });
-      
       if (onStatus) onStatus('Analyzing pixels...', 0.3);
       const { data: { text } } = await worker.recognize(resolvedImage);
-      
       if (onStatus) onStatus('Categorizing details...', 0.95);
       const parsed = this.parseRawText(text);
-      
       await worker.terminate();
       return parsed;
     } catch (error) {
@@ -136,152 +131,22 @@ export const ocrService = {
     }
   },
 
-  /**
-   * Applies rigorous heuristic analysis to OCR text to isolate key finance entities.
-   */
+  /** Applies canonical payment extraction and receipt-specific tax/category analysis. */
   parseRawText(text: string): ParsedOCRData {
     const rawText = text || '';
-    const lines = rawText
-      .split('\n')
-      .map(l => l.trim())
-      .filter(l => l.length > 0);
-
-    const data: ParsedOCRData = { rawText };
-    const lowerText = rawText.toLowerCase();
-
-    // 1. EXTRACT VENDOR NAME
-    // Usually the very first lines contain the brand/store name
-    const ignoredVendorWords = [
-      'tax', 'invoice', 'receipt', 'bill', 'tel', 'phone', 'date', 'gst', 'order',
-      'welcome', 'cashier', 'store', 'terminal', 'card', 'payment', 'cash', 'original',
-      'copy', 'duplicate', 'customer', 'retail', 'pos', 'pax', 'total', 'grand'
-    ];
-
-    let foundVendor = '';
-    for (const line of lines) {
-      const isHeaderLine = line.length > 2 && line.length < 40 && !line.includes('/') && !line.includes(':');
-      if (isHeaderLine) {
-        const containsIgnored = ignoredVendorWords.some(w => line.toLowerCase().includes(w));
-        // Also avoid pure number lines (like zip codes or phone numbers)
-        const isPureNumber = /^\d+$/.test(line.replace(/[\s\-\(\)\+]+/g, ''));
-        
-        if (!containsIgnored && !isPureNumber) {
-          foundVendor = line;
-          break;
-        }
-      }
-    }
-
-    if (foundVendor) {
-      // Capitalise and clean
-      data.vendor = foundVendor.replace(/[^a-zA-Z0-9\s'&]/g, '').trim();
-    } else {
-      data.vendor = 'Offline Merchant';
-    }
-
-    // 2. EXTRACT TRANSACTION DATE
-    // Match common date patterns: DD/MM/YYYY, DD-MM-YYYY, YYYY/MM/DD, DD MMM YYYY
-    const dateRegexes = [
-      /\b(\d{2})[\/\.-](\d{2})[\/\.-](\d{4})\b/, // 15/05/2026
-      /\b(\d{4})[\/\.-](\d{2})[\/\.-](\d{2})\b/, // 2026-05-15
-      /\b(\d{1,2})\s+(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{4})\b/i, // 15 May 2026
-      /\b(jan|feb|mar|apr|may|jun|jul|aug|sep|oct|nov|dec)[a-z]*\s+(\d{1,2})\s*,\s*(\d{4})\b/i // May 15, 2026
-    ];
-
-    let parsedDate: Date | null = null;
-
-    for (const regex of dateRegexes) {
-      const match = rawText.match(regex);
-      if (match) {
-        try {
-          if (regex === dateRegexes[0]) {
-            // DD/MM/YYYY
-            const day = parseInt(match[1]);
-            const month = parseInt(match[2]) - 1;
-            const year = parseInt(match[3]);
-            parsedDate = new Date(year, month, day);
-          } else if (regex === dateRegexes[1]) {
-            // YYYY/MM/DD
-            const year = parseInt(match[1]);
-            const month = parseInt(match[2]) - 1;
-            const day = parseInt(match[3]);
-            parsedDate = new Date(year, month, day);
-          } else if (regex === dateRegexes[2]) {
-            // DD MMM YYYY
-            const day = parseInt(match[1]);
-            const monthStr = match[2].toLowerCase().substring(0, 3);
-            const year = parseInt(match[3]);
-            const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-            const month = months.indexOf(monthStr);
-            if (month !== -1) {
-              parsedDate = new Date(year, month, day);
-            }
-          } else {
-            // MMM DD, YYYY
-            const monthStr = match[1].toLowerCase().substring(0, 3);
-            const day = parseInt(match[2]);
-            const year = parseInt(match[3]);
-            const months = ['jan', 'feb', 'mar', 'apr', 'may', 'jun', 'jul', 'aug', 'sep', 'oct', 'nov', 'dec'];
-            const month = months.indexOf(monthStr);
-            if (month !== -1) {
-              parsedDate = new Date(year, month, day);
-            }
-          }
-          if (parsedDate && !isNaN(parsedDate.getTime())) break;
-        } catch (e) {}
-      }
-    }
-
-    if (parsedDate && !isNaN(parsedDate.getTime())) {
-      data.date = format(parsedDate, 'yyyy-MM-dd');
-    } else {
-      data.date = format(new Date(), 'yyyy-MM-dd'); // Default to today
-    }
-
-    // 3. EXTRACT TOTAL AMOUNT
-    // Find lines containing words like: TOTAL, GRAND, NET, DUE, PAID, AMOUNT followed by decimal
-    const totalLines = lines.filter(line => {
-      const l = line.toLowerCase();
-      return (l.includes('total') || l.includes('grand') || l.includes('net') || l.includes('due') || l.includes('paid') || l.includes('amount')) && 
-             (l.includes('rs') || l.includes('inr') || l.includes('₹') || l.includes('$') || /\d+\.\d{2}/.test(l));
-    });
-
-    let foundAmount = 0;
-
-    for (const line of totalLines) {
-      // Find all numbers with decimals (supporting comma thousands like 1,331.00)
-      const matches = line.match(/\d[\d,]*[\.,]\d{2}/g) || line.match(/\d[\d,]*[\.,]\d{1,2}/g) || line.match(/\d[\d,]*/g);
-      if (matches) {
-        const vals = matches.map(parseCurrencyNumber).filter(v => !isNaN(v));
-        if (vals.length > 0) {
-          const maxVal = Math.max(...vals);
-          if (maxVal > foundAmount) {
-            foundAmount = maxVal;
-          }
-        }
-      }
-    }
-
-    // Fallback: If no dedicated "Total" line parsed, find the largest float on the receipt.
-    // Often receipts have card numbers or timestamps, so we filter out numbers > 100,000 (usually account numbers)
-    // and numbers matching date patterns.
-    if (foundAmount === 0) {
-      const allFloats = rawText.match(/\b\d[\d,]*[\.,]\d{2}\b/g);
-      if (allFloats) {
-        const cleanedFloats = allFloats
-          .map(parseCurrencyNumber)
-          .filter(val => !isNaN(val) && val > 1 && val < 50000); // realistic boundaries for expense limits
-        if (cleanedFloats.length > 0) {
-          foundAmount = Math.max(...cleanedFloats);
-        }
-      }
-    }
-
-    if (foundAmount > 0) {
-      data.amount = foundAmount;
-    } else {
-      data.amount = 0;
-    }
+    const lines = rawText.split('\n').map((line) => line.trim()).filter(Boolean);
+    const payment = parsePaymentText(rawText, { source: 'ocr' });
+    const data: ParsedOCRData = {
+      rawText,
+      vendor: payment.merchant || 'Offline Merchant',
+      amount: payment.amount || 0,
+      date: payment.txnDate || format(new Date(), 'yyyy-MM-dd'),
+      direction: payment.direction,
+      refId: payment.refId || undefined,
+      reference: payment.reference || undefined,
+      notes: payment.notes || undefined,
+      confidence: payment.confidence,
+    };
 
     // 4. EXTRACT TAX / GST AMOUNT
     // Search for CGST, SGST, IGST, VAT, TAX (excluding GSTIN registration numbers)

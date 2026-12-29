@@ -2,6 +2,7 @@ import { ExpenseSplit } from '@/types/split';
 import { contactService } from './contact-service';
 import { localIntelligence } from './intelligence';
 import { format, subDays } from 'date-fns';
+import { parsePaymentText, type PaymentDirection } from './payment-text-parser';
 
 export interface ParsedNLPData {
   amount?: number;
@@ -9,6 +10,9 @@ export interface ParsedNLPData {
   category?: string;
   date?: string;
   description?: string;
+  direction?: PaymentDirection;
+  refId?: string;
+  confidence?: number;
   paidBy?: string; // Contact ID or 'user'
   split?: ExpenseSplit;
   newContactsToCreate?: string[];
@@ -69,6 +73,7 @@ export const nlpEngine = {
     const text = transcript.trim();
     if (!text) return data;
     const lowerText = text.toLowerCase();
+    const payment = parsePaymentText(text, { source: 'share_text' });
 
     // 1. AMOUNT DETECTION (Currency-prefixed/suffixed, k-notation, or worded/standalone)
     const amountRegex =
@@ -301,6 +306,13 @@ export const nlpEngine = {
         };
       }
     }
+
+    if (payment.amount !== null) data.amount = payment.amount;
+    if (payment.merchant) data.vendor = payment.merchant;
+    if (payment.txnDate) data.date = payment.txnDate;
+    data.direction = payment.direction;
+    if (payment.refId) data.refId = payment.refId;
+    data.confidence = payment.confidence;
 
     return data;
   },

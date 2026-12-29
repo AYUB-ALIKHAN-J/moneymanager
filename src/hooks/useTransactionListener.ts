@@ -6,6 +6,7 @@ import { toast } from '@/lib/toast';
 import { haptics } from '../lib/haptics';
 import type { Expense } from '@/types/expense';
 import type { TransactionSource } from '@/types/expense';
+import { findDuplicatePayment, parsePaymentText } from '../lib/payment-text-parser';
 
 // Module-level cache to ensure persistent set deduplication across strict mode double mounts or component lifecycles
 const processedEventIds = new Set<string>();
@@ -70,59 +71,53 @@ export const useTransactionListener = () => {
         }
 
         const source: TransactionSource = /sms/i.test(data.captureSource || '') ? 'sms' : 'notification';
+        const parsed = parsePaymentText(data.rawText || '', { source });
+        const amount = parsed.amount ?? Number(data.amount);
+        const merchant = parsed.merchant || String(data.merchant || '').trim();
+        const direction = parsed.direction !== 'unknown' ? parsed.direction : data.type === 'credit' ? 'credit' : 'debit';
+        const timestamp = Number(data.timestamp) || Date.now();
         const transaction = {
-          amount: data.amount,
-          merchant: data.merchant,
-          type: (data.type as any) || 'debit',
+          amount,
+          merchant,
+          type: direction as 'debit' | 'credit',
           appName: data.appName || 'System',
-          timestamp: data.timestamp || Date.now(),
+          timestamp,
           rawText: data.rawText || '',
-          reference: data.reference,
+          reference: parsed.refId || data.reference || undefined,
+          txnDate: parsed.txnDate || undefined,
+          confidence: Math.max(parsed.confidence, Number(data.confidence) || 0),
           source,
         };
-        const clearCapture = isClearCapture(data);
+        const clearCapture = isClearCapture({ ...data, amount, merchant, type: direction });
         const { storageService } = await import('../lib/storage');
-        const timestamp = Number(transaction.timestamp);
-        const reference = String(data.reference || '').trim().toLowerCase();
-        const withinWindow = (value: number) => Number.isFinite(value) && Math.abs(value - timestamp) <= 5 * 60_000;
-        const duplicateInExpenses = storageService.getExpenses().some((expense) => {
-          const referenceMatch = Boolean(data.reference) &&
-            `${expense.description} ${expense.vendor}`.toLowerCase().includes(String(data.reference).toLowerCase());
-          const createdAt = expense.createdAt ? new Date(expense.createdAt).getTime() : NaN;
-          const sameMerchant = expense.vendor.trim().toLowerCase() === String(data.merchant || '').trim().toLowerCase();
-          return (referenceMatch && withinWindow(createdAt)) || (
-            sameMerchant && Math.abs(expense.amount - Number(data.amount)) <= 1 &&
-            withinWindow(createdAt)
-          );
-        });
-        const duplicateInQueue = useTransactionStore.getState().transactions.some((pending) => {
-          if (pending.status !== 'pending') return false;
-          const pendingReference = String(pending.reference || '').trim().toLowerCase();
-          const referenceMatch = Boolean(reference) && (
-            pendingReference === reference || pending.rawText.toLowerCase().includes(reference)
-          );
-          const sameMerchant = pending.merchant.trim().toLowerCase() === String(data.merchant || '').trim().toLowerCase();
-          return (referenceMatch && withinWindow(pending.timestamp)) || (
-            sameMerchant && Math.abs(pending.amount - Number(data.amount)) <= 1 &&
-            withinWindow(pending.timestamp)
-          );
-        });
-        const duplicate = duplicateInExpenses || duplicateInQueue;
+        const duplicate = findDuplicatePayment(
+          { ...parsed, amount, merchant, direction, refId: parsed.refId || data.reference || null, timestamp, rawText: data.rawText || '' },
+          storageService.getExpenses(),
+          useTransactionStore.getState().transactions,
+        );
 
-        if (clearCapture && !duplicate) {
+        if (duplicate) {
+          toast.warning('Possible duplicate transaction', {
+            description: `A matching ${merchant || 'merchant'} transaction is already recorded or queued.`,
+          });
+        } else if (data.overlayExpected) {
+          useTransactionStore.getState().addTransaction({ ...transaction, status: 'overlay' });
+        } else if (clearCapture) {
           const capturedAt = new Date(timestamp);
           const expense: Expense = {
             id: `TXN_${data.eventId || Math.random().toString(36).slice(2, 11)}`,
-            amount: Number(data.amount),
-            vendor: String(data.merchant).trim(),
+            amount,
+            vendor: merchant,
             category: 'other',
-            date: capturedAt.toISOString().slice(0, 10),
+            date: parsed.txnDate || capturedAt.toISOString().slice(0, 10),
             description: String(data.rawText || 'Captured from a financial notification'),
             status: 'approved',
             currency: 'INR',
             isReimbursement: false,
-            type: transaction.type,
+            type: direction as 'debit' | 'credit',
             source,
+            referenceId: parsed.refId || data.reference || undefined,
+            txnDate: parsed.txnDate || undefined,
             createdAt: capturedAt.toISOString(),
             updatedAt: new Date().toISOString(),
           };
@@ -130,12 +125,8 @@ export const useTransactionListener = () => {
           window.dispatchEvent(new Event('expenses-updated'));
           showCaptureFeedback(expense);
           haptics.success();
-        } else if (!duplicate) {
-          useTransactionStore.getState().addTransaction(transaction);
         } else {
-          toast.warning('Possible duplicate transaction', {
-            description: `A matching ${data.merchant || 'merchant'} transaction is already recorded.`,
-          });
+          useTransactionStore.getState().addTransaction(transaction);
         }
 
         try {
@@ -153,7 +144,7 @@ export const useTransactionListener = () => {
             );
           }
           const match = findMatchingSplitOrClaim(
-            { amount: data.amount, merchant: data.merchant, type: data.type },
+            { amount, merchant, type: direction },
             storageService.getExpenses()
           );
           if (match) {
@@ -175,14 +166,19 @@ export const useTransactionListener = () => {
         }
 
         const store = useTransactionStore.getState();
-        const nowMs = Date.now();
-        const matchingPending = store.transactions.filter(
-          (t) =>
-            t.status === 'pending' &&
-            Math.abs(t.amount - data.amount) <= 1 &&
-            (t.merchant === data.merchant || Math.abs(nowMs - t.timestamp) < 300_000)
-        );
-        const pendingTx = matchingPending[0];
+        const actionSource: TransactionSource = /sms/i.test(data.source || '') ? 'sms' : 'notification';
+        const parsed = parsePaymentText(data.rawText || '', { source: actionSource });
+        const pendingMatch = findDuplicatePayment({
+          ...parsed,
+          amount: Number(data.capturedAmount) || parsed.amount || data.amount,
+          merchant: parsed.merchant || data.merchant,
+          direction: parsed.direction !== 'unknown' ? parsed.direction : data.type === 'credit' ? 'credit' : 'debit',
+          refId: parsed.refId || data.reference || null,
+          timestamp: Number(data.timestamp) || Date.now(),
+          rawText: data.rawText || '',
+        }, [], store.transactions);
+        const pendingTx = pendingMatch?.kind === 'pending' ? pendingMatch.record as (typeof store.transactions)[number] : undefined;
+        const matchingPending = pendingTx ? [pendingTx] : [];
 
         if (data.action === 'save') {
           const { storageService } = await import('../lib/storage');
@@ -202,6 +198,8 @@ export const useTransactionListener = () => {
               isReimbursement: !!data.isReimbursement,
               source: pendingTx?.source ?? 'notification',
               type: data.type || 'debit',
+              referenceId: parsed.refId || data.reference || undefined,
+              txnDate: parsed.txnDate || undefined,
               createdAt: new Date().toISOString(),
               updatedAt: new Date().toISOString(),
             } as any);

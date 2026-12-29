@@ -31,6 +31,14 @@ class OverlayActivity : AppCompatActivity() {
     private var selectedCategory: String? = null
     private var isSavingOrDismissing = false
     private var pulseAnimator: ObjectAnimator? = null
+    private var currentRawText: String = ""
+    private var currentReference: String = ""
+    private var currentTimestamp: Long = 0L
+    private var currentType: String = "debit"
+    private var currentAppName: String = "System"
+    private var currentCaptureSource: String = "notification"
+    private var currentCaptureAmount: Double = 0.0
+    private var currentMerchant: String = "Unknown Merchant"
 
     // Default categories if loading from storage fails
     private var categories: List<String> = listOf("Meals", "Travel", "Shopping", "Health", "Other")
@@ -45,9 +53,17 @@ class OverlayActivity : AppCompatActivity() {
 
         val amount = intent.getDoubleExtra("amount", 0.0)
         val merchant = intent.getStringExtra("merchant") ?: "Unknown Merchant"
+        currentMerchant = merchant
         val appName = intent.getStringExtra("appName") ?: "System"
         val rawText = intent.getStringExtra("rawText") ?: ""
         val type = intent.getStringExtra("type") ?: "debit"
+        currentRawText = rawText
+        currentReference = intent.getStringExtra("reference") ?: ""
+        currentTimestamp = intent.getLongExtra("timestamp", System.currentTimeMillis())
+        currentType = type
+        currentAppName = appName
+        currentCaptureSource = intent.getStringExtra("captureSource") ?: "notification"
+        currentCaptureAmount = intent.getDoubleExtra("captureAmount", amount)
         val confidenceScore = intent.getIntExtra("confidenceScore", 0)
         val account = intent.getStringExtra("account") ?: ""
 
@@ -80,9 +96,17 @@ class OverlayActivity : AppCompatActivity() {
         
         val amount = intent.getDoubleExtra("amount", 0.0)
         val merchant = intent.getStringExtra("merchant") ?: "Unknown Merchant"
+        currentMerchant = merchant
         val appName = intent.getStringExtra("appName") ?: "System"
         val type = intent.getStringExtra("type") ?: "debit"
         val account = intent.getStringExtra("account") ?: ""
+        currentRawText = intent.getStringExtra("rawText") ?: ""
+        currentReference = intent.getStringExtra("reference") ?: ""
+        currentTimestamp = intent.getLongExtra("timestamp", System.currentTimeMillis())
+        currentType = type
+        currentAppName = appName
+        currentCaptureSource = intent.getStringExtra("captureSource") ?: "notification"
+        currentCaptureAmount = intent.getDoubleExtra("captureAmount", amount)
 
         setupUI(amount, merchant, appName, type, account)
         setupAnimations()
@@ -271,9 +295,12 @@ class OverlayActivity : AppCompatActivity() {
         }
 
         // Close/Dismiss buttons
-        binding.btnCloseOverlay.setOnClickListener { dismissWithAnimation() }
+        binding.btnCloseOverlay.setOnClickListener {
+            FinancialNotificationPlugin.onOverlayAction(this, "dismiss", amount, merchant, rawText = currentRawText, reference = currentReference, type = currentType, timestamp = currentTimestamp, source = currentCaptureSource)
+            dismissWithAnimation()
+        }
         binding.btnOverlayDismiss.setOnClickListener {
-            FinancialNotificationPlugin.onOverlayAction(this, "dismiss", amount, merchant)
+            FinancialNotificationPlugin.onOverlayAction(this, "dismiss", amount, merchant, rawText = currentRawText, reference = currentReference, type = currentType, timestamp = currentTimestamp, source = currentCaptureSource)
             dismissWithAnimation()
         }
 
@@ -305,7 +332,7 @@ class OverlayActivity : AppCompatActivity() {
             val success = persistTransactionNatively(finalAmount, finalMerchant, category, notes, type, isReimbursement, splitContacts)
 
             if (success) {
-                FinancialNotificationPlugin.onOverlayAction(this, "save", finalAmount, finalMerchant, category, notes, true, isReimbursement)
+                FinancialNotificationPlugin.onOverlayAction(this, "save", finalAmount, finalMerchant, category, notes, true, isReimbursement, currentRawText, currentReference, currentType, currentTimestamp, currentCaptureSource, currentCaptureAmount)
                 playSuccessAnimationAndDismiss()
             } else {
                 binding.btnOverlaySave.isEnabled = true
@@ -316,6 +343,7 @@ class OverlayActivity : AppCompatActivity() {
 
         // Setup touch-outside layout clicks to dismiss
         binding.overlayRoot.setOnClickListener {
+            FinancialNotificationPlugin.onOverlayAction(this, "dismiss", amount, merchant, rawText = currentRawText, reference = currentReference, type = currentType, timestamp = currentTimestamp, source = currentCaptureSource)
             dismissWithAnimation()
         }
         binding.cardContainer.setOnClickListener {
@@ -369,6 +397,7 @@ class OverlayActivity : AppCompatActivity() {
                     MotionEvent.ACTION_UP -> {
                         val deltaY = event.rawY - initialTouchY
                         if (deltaY < -200) {
+                            FinancialNotificationPlugin.onOverlayAction(this@OverlayActivity, "dismiss", currentCaptureAmount, currentMerchant, rawText = currentRawText, reference = currentReference, type = currentType, timestamp = currentTimestamp, source = currentCaptureSource)
                             dismissWithAnimation()
                         } else {
                             // Snap back
@@ -653,7 +682,7 @@ class OverlayActivity : AppCompatActivity() {
             val existingJsonStr = prefs.getString(storageKey, "[]") ?: "[]"
             val jsonArray = if (existingJsonStr.isBlank()) org.json.JSONArray() else org.json.JSONArray(existingJsonStr)
 
-            val now = System.currentTimeMillis()
+            val now = currentTimestamp.takeIf { it > 0L } ?: System.currentTimeMillis()
             val dateStr = java.text.SimpleDateFormat("yyyy-MM-dd", java.util.Locale.US).format(java.util.Date(now))
             val isoTimeStr = java.text.SimpleDateFormat("yyyy-MM-dd'T'HH:mm:ss.SSS'Z'", java.util.Locale.US).apply {
                 timeZone = java.util.TimeZone.getTimeZone("UTC")
@@ -689,6 +718,9 @@ class OverlayActivity : AppCompatActivity() {
                 put("amount", amount)
                 put("currency", "INR")
                 put("description", notes.ifBlank { "Captured via Smart Overlay" })
+                put("rawText", currentRawText)
+                put("referenceId", currentReference)
+                put("source", if (currentCaptureSource.contains("sms", ignoreCase = true)) "sms" else "notification")
                 put("status", "approved")
                 put("type", type)
                 put("isReimbursement", isReimbursement)

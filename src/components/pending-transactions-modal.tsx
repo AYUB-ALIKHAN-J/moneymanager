@@ -15,6 +15,7 @@ import { settingsService } from '@/lib/settings';
 import QRCode from 'qrcode';
 import { toast } from '@/lib/toast';
 import { useBackHandler } from '@/components/ui/m';
+import { findDuplicatePayment } from '@/lib/payment-text-parser';
 
 interface PendingTransactionsModalProps {
   onAddExpense: (expense: Expense) => void;
@@ -48,11 +49,16 @@ export function PendingTransactionsModal({ onAddExpense }: PendingTransactionsMo
   // and auto-resolve if the transaction was already saved natively via Android Overlay
   useEffect(() => {
     if (pendingTx) {
-      const alreadySaved = storageService.getExpenses().some((e) => {
-        if (Math.abs(e.amount - pendingTx.amount) > 1) return false;
-        const createdMs = e.createdAt ? new Date(e.createdAt).getTime() : 0;
-        return !isNaN(createdMs) && Math.abs(pendingTx.timestamp - createdMs) < 300_000;
-      });
+      const alreadySaved = findDuplicatePayment({
+        amount: pendingTx.amount,
+        merchant: pendingTx.merchant,
+        direction: pendingTx.type,
+        refId: pendingTx.reference || null,
+        txnDate: pendingTx.txnDate || null,
+        confidence: pendingTx.confidence || 0,
+        timestamp: pendingTx.timestamp,
+        rawText: pendingTx.rawText,
+      }, storageService.getExpenses(), []);
       if (alreadySaved) {
         updateTransaction(pendingTx.id, { status: 'completed' });
         return;
@@ -119,13 +125,18 @@ export function PendingTransactionsModal({ onAddExpense }: PendingTransactionsMo
     
     setTimeout(() => {
       const finalAmount = parseFloat(amount) || pendingTx.amount;
+      if (!Number.isFinite(finalAmount) || finalAmount <= 0 || !vendor.trim()) {
+        setIsSuccessAnimating(false);
+        toast.error(finalAmount <= 0 ? 'Enter a valid amount before saving' : 'Enter a merchant before saving');
+        return;
+      }
       
       const newExpense: Expense = {
         id: Math.random().toString(36).substring(2, 11),
         amount: finalAmount,
         vendor: vendor || pendingTx.merchant,
         category: category,
-        date: new Date(pendingTx.timestamp || Date.now()).toISOString().split('T')[0],
+        date: pendingTx.txnDate || new Date(pendingTx.timestamp || Date.now()).toISOString().split('T')[0],
         description: notes || pendingTx.rawText,
         status: 'approved',
         currency: 'INR',
@@ -134,6 +145,9 @@ export function PendingTransactionsModal({ onAddExpense }: PendingTransactionsMo
         split: split,
         type: pendingTx.type || 'debit',
         source: pendingTx.source ?? 'manual',
+        referenceId: pendingTx.reference,
+        txnDate: pendingTx.txnDate,
+        receiptImage: pendingTx.receiptImage,
         createdAt: new Date().toISOString(),
         updatedAt: new Date().toISOString(),
       } as any;

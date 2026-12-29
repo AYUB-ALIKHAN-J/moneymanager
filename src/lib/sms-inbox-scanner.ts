@@ -5,6 +5,7 @@ import { useTransactionStore } from './useTransactionStore';
 import { Expense } from '@/types/expense';
 import { smsParser } from './sms-parser';
 import { accountBalanceService } from './account-balance-service';
+import { findDuplicatePayment, parsePaymentText } from './payment-text-parser';
 
 export interface ScannedExpenseItem {
   id: string;
@@ -107,8 +108,11 @@ export const smsInboxScanner = {
     let totalAmount = 0;
 
     for (const item of rawDetected) {
-      const itemDateStr = new Date(item.timestamp || Date.now()).toISOString().split('T')[0];
-      const normMerchant = (item.merchant || 'UNKNOWN MERCHANT').toUpperCase().trim();
+      const parsed = parsePaymentText(item.rawText || '', { source: 'sms' });
+      const amount = parsed.amount ?? item.amount;
+      const merchant = parsed.merchant || item.merchant || 'Unknown Merchant';
+      const direction = parsed.direction !== 'unknown' ? parsed.direction : item.type === 'credit' ? 'credit' : 'debit';
+      const itemDateStr = parsed.txnDate || new Date(item.timestamp || Date.now()).toISOString().split('T')[0];
       const itemId = item.transactionId || 'SMS_' + Math.random().toString(36).substring(2, 11);
 
       // Record latest available balance even if transaction is a duplicate
@@ -121,33 +125,27 @@ export const smsInboxScanner = {
         );
       }
 
-      // Accurate Deduplication check 1: Check existing stored expenses
-      const isDuplicateInStorage = existingExpenses.some(e => {
-        const sameAmount = Math.abs(e.amount - item.amount) < 0.5;
-        const normExpVendor = e.vendor.toUpperCase().trim();
-        const sameVendor = normExpVendor === normMerchant || normExpVendor.includes(normMerchant) || normMerchant.includes(normExpVendor);
-        const sameDate = e.date === itemDateStr;
-        return sameAmount && sameVendor && sameDate;
-      });
-
-      // Deduplication check 2: Check pending queue
-      const isDuplicateInPending = pendingTransactions.some(p => {
-        const sameAmount = Math.abs(p.amount - item.amount) < 0.5;
-        const sameMerchant = p.merchant.toUpperCase().trim() === normMerchant;
-        return sameAmount && sameMerchant;
-      });
-
-      const isDuplicate = isDuplicateInStorage || isDuplicateInPending;
+      const duplicate = findDuplicatePayment({
+        ...parsed,
+        amount,
+        merchant,
+        direction,
+        refId: parsed.refId,
+        txnDate: parsed.txnDate || itemDateStr,
+        timestamp: item.timestamp || Date.now(),
+        rawText: item.rawText,
+      }, existingExpenses, pendingTransactions);
+      const isDuplicate = Boolean(duplicate);
 
       if (isDuplicate) {
         skippedDuplicates++;
         allScannedItems.push({
           id: itemId,
-          amount: item.amount,
-          merchant: item.merchant || 'Unknown Merchant',
+          amount,
+          merchant,
           date: itemDateStr,
           rawText: item.rawText,
-          type: item.type || 'debit',
+          type: direction,
           isDuplicate: true,
           added: false,
         });
@@ -158,8 +156,8 @@ export const smsInboxScanner = {
       if (mode === 'auto-log') {
         const expenseObj: Expense = {
           id: itemId,
-          amount: item.amount,
-          vendor: item.merchant || 'Unknown Merchant',
+          amount,
+          vendor: merchant,
           category: 'Personal',
           date: itemDateStr,
           currency: 'INR',
@@ -167,37 +165,41 @@ export const smsInboxScanner = {
           status: 'approved',
           isReimbursement: false,
           source: 'sms',
-          type: (item.type as any) || 'debit',
+          type: direction as 'debit' | 'credit',
+          referenceId: parsed.refId || undefined,
+          txnDate: parsed.txnDate || undefined,
           createdAt: new Date(item.timestamp || Date.now()).toISOString(),
           updatedAt: new Date().toISOString(),
         } as any;
 
         storageService.addExpense(expenseObj);
         loggedCount++;
-        totalAmount += item.amount;
+        totalAmount += amount;
       } else {
         // Queue mode
         useTransactionStore.getState().addTransaction({
-          amount: item.amount,
-          merchant: item.merchant,
-          type: (item.type as any) || 'debit',
+          amount,
+          merchant,
+          type: direction as 'debit' | 'credit',
           appName: item.source || 'SMS Inbox',
           timestamp: item.timestamp || Date.now(),
           rawText: item.rawText,
-          reference: item.transactionId,
+          reference: parsed.refId || undefined,
+          txnDate: parsed.txnDate || itemDateStr,
+          confidence: parsed.confidence || item.confidence,
           source: 'sms',
         });
         loggedCount++;
-        totalAmount += item.amount;
+        totalAmount += amount;
       }
 
       allScannedItems.push({
         id: itemId,
-        amount: item.amount,
-        merchant: item.merchant || 'Unknown Merchant',
+        amount,
+        merchant,
         date: itemDateStr,
         rawText: item.rawText,
-        type: item.type || 'debit',
+        type: direction,
         isDuplicate: false,
         added: true,
       });

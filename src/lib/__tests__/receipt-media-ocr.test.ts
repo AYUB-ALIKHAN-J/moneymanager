@@ -37,6 +37,7 @@ globalThis.setInterval = ((fn: TimerHandler, ms?: number) => {
 const { mediaStorage } = await import('../media-storage.ts');
 const { walletService } = await import('../modules-storage.ts');
 const { ocrService } = await import('../ocr-service.ts');
+const { paymentScreenshotFixtures } = await import('./fixtures/payment-screenshot-fixtures.ts');
 
 test('mediaStorage.resolveImageAsDataUrl preserves inline data URLs and handles null', async () => {
   assert.equal(await mediaStorage.resolveImageAsDataUrl(null), null);
@@ -75,4 +76,14 @@ test('ocrService.parseRawText extracts vendor, total, and category from cached M
   assert.equal(parsed.amount, 450);
   assert.equal(parsed.category, 'meals');
   assert.ok((parsed.vendor || '').toLowerCase().includes('starbucks'));
+});
+
+test('payment OCR fixtures extract GPay and PhonePe details without mistaking IDs for amounts', () => {
+  for (const fixture of paymentScreenshotFixtures) {
+    const receipt = ocrService.parseRawText(fixture.text);
+    assert.equal(receipt.amount, fixture.amount, `${fixture.name} OCR service amount`);
+    assert.equal(receipt.vendor, fixture.merchant, `${fixture.name} OCR service merchant`);
+    assert.equal(receipt.reference, fixture.reference, `${fixture.name} OCR service reference`);
+    assert.equal(receipt.notes, fixture.notes, `${fixture.name} OCR service notes`);
+  }
 });
