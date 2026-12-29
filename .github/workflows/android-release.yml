@@ -91,7 +91,7 @@ jobs:
           : "${RELEASE_KEY_ALIAS:?Set the RELEASE_KEY_ALIAS GitHub secret}"
           : "${RELEASE_KEY_PASSWORD:?Set the RELEASE_KEY_PASSWORD GitHub secret}"
           ./android/gradlew --no-daemon -p android assembleRelease
-            apk_path="$RUNNER_TEMP/buxman-${{ steps.release_version.outputs.version }}.apk"
+          apk_path="$RUNNER_TEMP/buxman-${{ steps.release_version.outputs.version }}.apk"
           cp android/app/build/outputs/apk/release/app-release.apk "$apk_path"
 
       - name: Publish GitHub Release
