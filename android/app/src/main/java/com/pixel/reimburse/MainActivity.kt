@@ -45,6 +45,7 @@ class MainActivity : BridgeActivity() {
 
         registerPlugin(FinancialNotificationPlugin::class.java)
         registerPlugin(PdfPickerPlugin::class.java)
+        registerPlugin(AppUpdaterPlugin::class.java)
         super.onCreate(savedInstanceState)
 
         val privacyPrefs = getSharedPreferences("FinancialNotificationPrefs", Context.MODE_PRIVATE)

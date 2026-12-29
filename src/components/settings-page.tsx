@@ -2,9 +2,11 @@ import { useState, useEffect } from 'react';
 import { motion, AnimatePresence } from 'framer-motion';
 import { toast } from '@/lib/toast';
 import { 
-  Settings, Trash2, ShieldAlert, ChevronLeft, RotateCcw, X, Palette, MoreHorizontal
+  Settings, Trash2, ShieldAlert, ChevronLeft, RotateCcw, X, Palette, MoreHorizontal,
+  CheckCircle2, Download, LoaderCircle, RefreshCw, Smartphone, TriangleAlert,
 } from 'lucide-react';
 import { biometrics } from '@/lib/biometrics';
+import { appUpdater, checkForAppUpdate, isAndroidUpdaterAvailable, type AppUpdateCheckResult } from '@/lib/app-updater';
 
 import { Button } from '@/components/ui/button';
 import { Input } from '@/components/ui/input';
@@ -53,6 +55,165 @@ type SettingsTab = 'overview' | 'profile' | 'spotify' | 'omdb' | 'organization' 
 interface SettingsPageProps {
   theme: 'dark' | 'light';
   onThemeToggle: () => void;
+}
+
+function AppUpdateCard() {
+  const supported = isAndroidUpdaterAvailable();
+  const [status, setStatus] = useState<'idle' | 'checking' | 'available' | 'current' | 'downloading' | 'installing' | 'error'>('idle');
+  const [update, setUpdate] = useState<AppUpdateCheckResult | null>(null);
+  const [progress, setProgress] = useState<number | null>(null);
+  const [errorMessage, setErrorMessage] = useState('');
+
+  useEffect(() => {
+    if (!supported) return;
+
+    let disposed = false;
+    let removeListener: (() => void) | undefined;
+    void appUpdater.addListener('downloadProgress', (event) => {
+      setProgress(event.progress >= 0 ? event.progress : null);
+    }).then((handle) => {
+      if (disposed) {
+        void handle.remove();
+      } else {
+        removeListener = () => { void handle.remove(); };
+      }
+    }).catch(() => undefined);
+
+    return () => {
+      disposed = true;
+      removeListener?.();
+    };
+  }, [supported]);
+
+  if (!supported) return null;
+
+  const checkForUpdates = async () => {
+    setStatus('checking');
+    setErrorMessage('');
+    setProgress(null);
+    try {
+      const result = await checkForAppUpdate();
+      setUpdate(result);
+      setStatus(result.updateAvailable ? 'available' : 'current');
+    } catch (error) {
+      setStatus('error');
+      setErrorMessage(error instanceof Error ? error.message : 'Could not check for app updates.');
+    }
+  };
+
+  const downloadAndInstall = async () => {
+    if (!update?.updateAvailable) return;
+    setStatus('downloading');
+    setErrorMessage('');
+    setProgress(0);
+    try {
+      await appUpdater.downloadAndInstall({ url: update.downloadUrl });
+      setStatus('installing');
+    } catch (error) {
+      setStatus('error');
+      setErrorMessage(error instanceof Error ? error.message : 'Could not install this update.');
+    }
+  };
+
+  const busy = status === 'checking' || status === 'downloading' || status === 'installing';
+  const checkLabel = status === 'checking' ? 'Checking…' : status === 'current' ? 'Check again' : 'Check for updates';
+
+  return (
+    <section
+      className="rounded-2xl border border-border bg-card p-4 sm:p-5 space-y-4"
+      aria-labelledby="app-update-title"
+    >
+      <div className="flex flex-wrap items-center gap-3">
+        <div className="h-11 w-11 rounded-xl bg-primary/10 text-primary flex items-center justify-center shrink-0">
+          <Smartphone className="h-5 w-5" aria-hidden="true" />
+        </div>
+        <div className="min-w-0 flex-1">
+          <h2 id="app-update-title" className="type-title-s text-foreground">App updates</h2>
+          <p className="type-micro text-muted-foreground">
+            {update ? `Installed ${update.currentVersion} · Latest ${update.latestVersion}` : 'Check GitHub for the latest Android version.'}
+          </p>
+        </div>
+        <Button
+          type="button"
+          variant="outline"
+          className="h-11 min-w-11 gap-2 rounded-xl"
+          onClick={() => void checkForUpdates()}
+          disabled={busy}
+        >
+          {status === 'checking' ? (
+            <LoaderCircle className="h-4 w-4 animate-spin" aria-hidden="true" />
+          ) : (
+            <RefreshCw className="h-4 w-4" aria-hidden="true" />
+          )}
+          <span>{checkLabel}</span>
+        </Button>
+      </div>
+
+      {status === 'current' && (
+        <p className="flex items-center gap-2 text-sm text-emerald-700 dark:text-emerald-400" role="status" aria-live="polite">
+          <CheckCircle2 className="h-4 w-4 shrink-0" aria-hidden="true" />
+          You’re up to date.
+        </p>
+      )}
+
+      {status === 'available' && update && (
+        <div className="space-y-3 border-t border-border pt-4">
+          <p className="text-sm font-semibold text-foreground">
+            Version {update.latestVersion} is ready to install.
+          </p>
+          {update.releaseNotes ? (
+            <div className="rounded-xl bg-muted/50 p-3">
+              <p className="type-label text-foreground mb-1.5">Release notes</p>
+              <p className="text-sm text-muted-foreground whitespace-pre-wrap break-words max-h-40 overflow-y-auto">
+                {update.releaseNotes}
+              </p>
+            </div>
+          ) : (
+            <p className="text-sm text-muted-foreground">No release notes were provided.</p>
+          )}
+          <Button type="button" className="h-11 w-full gap-2 rounded-xl" onClick={() => void downloadAndInstall()}>
+            <Download className="h-4 w-4" aria-hidden="true" />
+            Download &amp; install
+          </Button>
+        </div>
+      )}
+
+      {status === 'downloading' && (
+        <div className="space-y-2" role="status" aria-live="polite">
+          <div className="flex items-center justify-between text-sm text-muted-foreground">
+            <span>Downloading update…</span>
+            <span>{progress === null ? 'In progress' : `${progress}%`}</span>
+          </div>
+          <div
+            className="h-2 overflow-hidden rounded-full bg-muted"
+            role="progressbar"
+            aria-label="APK download progress"
+            aria-valuemin={0}
+            aria-valuemax={100}
+            aria-valuenow={progress ?? undefined}
+          >
+            <div
+              className={`h-full rounded-full bg-primary transition-[width] duration-200 ${progress === null ? 'w-1/3 animate-pulse' : ''}`}
+              style={progress === null ? undefined : { width: `${progress}%` }}
+            />
+          </div>
+        </div>
+      )}
+
+      {status === 'installing' && (
+        <p className="text-sm text-muted-foreground" role="status" aria-live="polite">
+          Android’s installer is open. Follow its prompts to finish updating Buxman.
+        </p>
+      )}
+
+      {status === 'error' && (
+        <div className="flex items-start gap-2 text-sm text-destructive" role="alert">
+          <TriangleAlert className="h-4 w-4 mt-0.5 shrink-0" aria-hidden="true" />
+          <p>{errorMessage} You can retry when you’re ready.</p>
+        </div>
+      )}
+    </section>
+  );
 }
 
 export function SettingsPage({ theme, onThemeToggle }: SettingsPageProps) {
@@ -224,8 +385,9 @@ export function SettingsPage({ theme, onThemeToggle }: SettingsPageProps) {
 
   return (
     <>
-      <div className="pb-6">
+      <div className="pb-6 space-y-6">
         <OverviewModule onNavigate={navigateSettings} />
+        <AppUpdateCard />
       </div>
 
       <FullScreenSheet
