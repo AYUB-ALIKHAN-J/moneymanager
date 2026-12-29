@@ -13,6 +13,7 @@ def hasReleaseSigning = [releaseKeystorePath, releaseKeystorePassword, releaseKe
 android {
     namespace = "com.pixel.reimburse"
     compileSdk 36
+    buildToolsVersion "36.0.0"
     defaultConfig {
         applicationId "com.pixel.reimburse"
         minSdkVersion rootProject.ext.minSdkVersion
